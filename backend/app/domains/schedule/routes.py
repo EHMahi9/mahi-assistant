@@ -1,0 +1,123 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlmodel import Session
+
+from backend.app.core.database import get_session
+from backend.app.domains.schedule import service
+from backend.app.domains.schedule.models import BlockStatus
+from backend.app.domains.schedule.schemas import (
+    BlockShiftRequest,
+    BlockShiftResponse,
+    BlockStatusUpdate,
+    MaterializeRequest,
+    RoutineTemplateCreate,
+    RoutineTemplateRead,
+    ScheduleAdjustmentRead,
+    ScheduleBlockRead,
+)
+
+router = APIRouter(prefix="/api/schedule", tags=["schedule"])
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+@router.post(
+    "/templates",
+    response_model=RoutineTemplateRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_routine_template(
+    payload: RoutineTemplateCreate,
+    session: SessionDep,
+) -> RoutineTemplateRead:
+    """Create a new recurring routine template."""
+    template = service.create_template(session, payload)
+    return RoutineTemplateRead.model_validate(template)
+
+
+@router.get("/templates", response_model=list[RoutineTemplateRead])
+def list_routine_templates(
+    session: SessionDep,
+    active_only: bool = False,
+) -> list[RoutineTemplateRead]:
+    """List recurring routine templates."""
+    templates = service.list_templates(session, active_only=active_only)
+    return [RoutineTemplateRead.model_validate(t) for t in templates]
+
+
+@router.post("/materialize", response_model=list[ScheduleBlockRead])
+def materialize_schedule(
+    session: SessionDep,
+    payload: MaterializeRequest | None = None,
+) -> list[ScheduleBlockRead]:
+    """Materialize active routine templates for target_date (defaults to today in Asia/Dhaka)."""
+    target_date = payload.target_date if payload else None
+    blocks = service.materialize_day(session, target_date=target_date)
+    return [ScheduleBlockRead.model_validate(b) for b in blocks]
+
+
+@router.get("/today", response_model=list[ScheduleBlockRead])
+def get_today_schedule(session: SessionDep) -> list[ScheduleBlockRead]:
+    """Return today's schedule blocks in Asia/Dhaka ordered by scheduled_start."""
+    blocks = service.get_day_blocks(session)
+    return [ScheduleBlockRead.model_validate(b) for b in blocks]
+
+
+@router.post("/blocks/{block_id}/complete", response_model=ScheduleBlockRead)
+def complete_schedule_block(
+    block_id: int,
+    session: SessionDep,
+    payload: BlockStatusUpdate | None = None,
+) -> ScheduleBlockRead:
+    """Mark a schedule block as completed."""
+    note = payload.completion_note if payload else None
+    try:
+        block = service.update_block_status(
+            session, block_id, BlockStatus.COMPLETED, completion_note=note
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ScheduleBlockRead.model_validate(block)
+
+
+@router.post("/blocks/{block_id}/miss", response_model=ScheduleBlockRead)
+def miss_schedule_block(
+    block_id: int,
+    session: SessionDep,
+    payload: BlockStatusUpdate | None = None,
+) -> ScheduleBlockRead:
+    """Mark a schedule block as missed."""
+    note = payload.completion_note if payload else None
+    try:
+        block = service.update_block_status(
+            session, block_id, BlockStatus.MISSED, completion_note=note
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ScheduleBlockRead.model_validate(block)
+
+
+@router.post("/blocks/{block_id}/shift", response_model=BlockShiftResponse)
+def shift_schedule_block(
+    block_id: int,
+    payload: BlockShiftRequest,
+    session: SessionDep,
+) -> BlockShiftResponse:
+    """Shift a flexible block and cascade overlapping flexible blocks."""
+    try:
+        shifted, adjustments = service.shift_block(
+            session,
+            block_id=block_id,
+            offset_minutes=payload.offset_minutes,
+            new_start=payload.new_start,
+            reason=payload.reason,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return BlockShiftResponse(
+        shifted_block=ScheduleBlockRead.model_validate(shifted),
+        adjustments=[ScheduleAdjustmentRead.model_validate(a) for a in adjustments],
+    )

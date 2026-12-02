@@ -1,2 +1,10 @@
 venv/
+.venv/
+.env
+*.db
+token*.json
+credentials*.json
 __pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/

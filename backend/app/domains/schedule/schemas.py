@@ -1,0 +1,141 @@
+from datetime import UTC, date, datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from backend.app.core.config import get_settings
+
+
+def to_local_tz(dt: datetime) -> datetime:
+    """Convert a naive-UTC or aware datetime to the configured local timezone (Asia/Dhaka)."""
+    settings = get_settings()
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(settings.tz)
+
+
+class RoutineTemplateCreate(BaseModel):
+    """Payload to create a recurring routine template."""
+
+    title: str = Field(min_length=1, max_length=200)
+    course_or_tag: str | None = Field(default=None, max_length=100)
+    day_of_week: int = Field(ge=0, le=6)
+    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    location: str | None = Field(default=None, max_length=200)
+    category: str = Field(default="academic", max_length=50)
+    flexible: bool = False
+    priority: int = Field(default=3, ge=1, le=5)
+    is_active: bool = True
+
+    @model_validator(mode="after")
+    def validate_times(self) -> "RoutineTemplateCreate":
+        """Ensure HH:MM values are valid 24-hour times and end_time > start_time."""
+        sh, sm = map(int, self.start_time.split(":"))
+        eh, em = map(int, self.end_time.split(":"))
+        if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59):
+            raise ValueError("start_time and end_time must be valid HH:MM 24-hour times")
+        if (eh, em) <= (sh, sm):
+            raise ValueError("end_time must be after start_time")
+        return self
+
+
+class RoutineTemplateRead(BaseModel):
+    """Response model for a routine template."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    course_or_tag: str | None
+    day_of_week: int
+    start_time: str
+    end_time: str
+    location: str | None
+    category: str
+    flexible: bool
+    priority: int
+    is_active: bool
+
+
+class ScheduleBlockRead(BaseModel):
+    """Response model for a schedule block with timestamps converted to Asia/Dhaka."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    routine_template_id: int | None
+    title: str
+    category: str
+    scheduled_start: datetime
+    scheduled_end: datetime
+    status: str
+    priority: int
+    flexible: bool
+    completion_note: str | None
+    verified_at: datetime | None
+
+    @field_validator("scheduled_start", "scheduled_end", "verified_at", mode="after")
+    @classmethod
+    def convert_to_local(cls, value: datetime | None) -> datetime | None:
+        """Convert stored UTC timestamps to Asia/Dhaka at the API boundary."""
+        if value is None:
+            return None
+        return to_local_tz(value)
+
+
+class ScheduleAdjustmentRead(BaseModel):
+    """Response model for a schedule adjustment audit entry."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    schedule_block_id: int
+    old_start: datetime
+    old_end: datetime
+    new_start: datetime
+    new_end: datetime
+    reason: str | None
+    created_at: datetime
+
+    @field_validator("old_start", "old_end", "new_start", "new_end", "created_at", mode="after")
+    @classmethod
+    def convert_to_local(cls, value: datetime) -> datetime:
+        """Convert stored UTC timestamps to Asia/Dhaka at the API boundary."""
+        return to_local_tz(value)
+
+
+class MaterializeRequest(BaseModel):
+    """Optional request body for materializing a specific local date."""
+
+    target_date: date | None = None
+
+
+class BlockStatusUpdate(BaseModel):
+    """Optional note when completing, missing, or skipping a block."""
+
+    completion_note: str | None = Field(default=None, max_length=500)
+
+
+class BlockShiftRequest(BaseModel):
+    """Request payload to shift a schedule block by offset_minutes or to new_start."""
+
+    offset_minutes: Annotated[int | None, Field(ge=-720, le=720)] = None
+    new_start: datetime | None = None
+    reason: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="after")
+    def validate_shift_target(self) -> "BlockShiftRequest":
+        """Require exactly one of offset_minutes or new_start."""
+        has_offset = self.offset_minutes is not None
+        has_new_start = self.new_start is not None
+        if has_offset == has_new_start:
+            raise ValueError("Provide exactly one of 'offset_minutes' or 'new_start'")
+        return self
+
+
+class BlockShiftResponse(BaseModel):
+    """Response returned after shifting a block and cascading any flexible overlaps."""
+
+    shifted_block: ScheduleBlockRead
+    adjustments: list[ScheduleAdjustmentRead]
