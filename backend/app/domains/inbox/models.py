@@ -15,6 +15,7 @@ class Platform(StrEnum):
     TELEGRAM = "telegram"
     WHATSAPP = "whatsapp"
     LINKEDIN = "linkedin"
+    DIU_NOTICE = "diu_notice"
 
 
 class AccountStatus(StrEnum):

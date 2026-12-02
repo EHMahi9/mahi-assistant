@@ -2,6 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -40,6 +41,18 @@ class Settings(BaseSettings):
     TELEGRAM_SESSION_PATH: str | None = None
     TELEGRAM_WATCHED_CHATS: str | None = None
     URGENCY_NOTIFY_THRESHOLD: int = 75
+    DIU_BATCH: str = "43"
+    DIU_SECTION: str = "K"
+    DIU_NOTICE_URL: str = "https://daffodilvarsity.edu.bd/department/swe/notice"
+    DIU_ROUTINE_URL: str = "https://www.diuroutine.com/"
+
+    @field_validator("TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_API_ID", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        """Treat blank env vars from .env (e.g. TELEGRAM_API_ID=) as None."""
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
 
     @property
     def resolved_database_url(self) -> str:

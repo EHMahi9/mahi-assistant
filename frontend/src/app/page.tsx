@@ -233,7 +233,7 @@ export default function CommandCenterPage() {
       await loadInbox();
       setBanner({
         type: "info",
-        text: `Sync complete: ${summary.total_ingested} new event(s) (${summary.gmail_ingested} Gmail, ${summary.telegram_ingested} Telegram).`,
+        text: `Sync complete: ${summary.total_ingested} new event(s) (${summary.gmail_ingested} Gmail, ${summary.telegram_ingested} Telegram, ${summary.diu_notices_ingested} DIU Notices).`,
       });
     } catch (err) {
       setBanner({

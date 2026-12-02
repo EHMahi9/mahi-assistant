@@ -69,6 +69,15 @@ export interface BlockShiftResponse {
   adjustments: ScheduleAdjustment[];
 }
 
+export interface DiuRoutineSyncSummary {
+  added: number;
+  updated: number;
+  deactivated: number;
+  unchanged: number;
+  notified: boolean;
+  skipped_empty_fetch: boolean;
+}
+
 export type TriggerType = "scheduled" | "post_task" | "overdue_task" | "meal_check";
 export type CheckInChannel = "desktop_ui" | "telegram_bot";
 export type MealType = "breakfast" | "lunch" | "dinner" | "snack" | "drink";
@@ -166,9 +175,18 @@ export interface UnifiedEventRead {
   action_required: boolean;
 }
 
+export type Platform =
+  | "gmail_diu"
+  | "gmail_personal"
+  | "telegram"
+  | "whatsapp"
+  | "linkedin"
+  | "diu_notice";
+
 export interface SyncSummary {
   gmail_ingested: number;
   telegram_ingested: number;
+  diu_notices_ingested: number;
   total_ingested: number;
 }
 

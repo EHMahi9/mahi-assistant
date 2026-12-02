@@ -19,6 +19,7 @@ import {
   getTodaySchedule,
   materializeToday,
   missBlock,
+  syncDiuRoutine,
 } from "@/lib/api";
 import { DAY_NAMES, formatDhakaTime, formatLabel } from "@/lib/format";
 import type { RoutineTemplate, ScheduleBlock } from "@/lib/types";
@@ -44,6 +45,7 @@ export default function SchedulePage() {
   const [flexible, setFlexible] = useState(false);
   const [priority, setPriority] = useState(3);
   const [submitting, setSubmitting] = useState(false);
+  const [syncingDiu, setSyncingDiu] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -112,6 +114,36 @@ export default function SchedulePage() {
     }
   };
 
+  const handleSyncDiuRoutine = async () => {
+    setSyncingDiu(true);
+    setMessage(null);
+    try {
+      const summary = await syncDiuRoutine();
+      await loadData();
+      if (summary.skipped_empty_fetch) {
+        setMessage({
+          type: "error",
+          text: "DIU routine fetch returned 0 slots; existing templates were preserved.",
+        });
+      } else {
+        setMessage({
+          type: "info",
+          text: `DIU routine synced: +${summary.added} added, ~${summary.updated} updated, -${summary.deactivated} deactivated (${summary.unchanged} unchanged).`,
+        });
+      }
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text:
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to sync DIU routine.",
+      });
+    } finally {
+      setSyncingDiu(false);
+    }
+  };
+
   const handleCreateTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
@@ -163,7 +195,18 @@ export default function SchedulePage() {
             (Asia/Dhaka).
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSyncDiuRoutine()}
+            disabled={syncingDiu}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-2 text-xs font-medium text-cyan-300 transition hover:bg-cyan-500/20 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${syncingDiu ? "animate-spin" : ""}`}
+            />
+            {syncingDiu ? "Syncing DIU..." : "Sync DIU Routine"}
+          </button>
           <button
             type="button"
             onClick={() => void handleMaterialize()}

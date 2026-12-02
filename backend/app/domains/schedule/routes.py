@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session
 
+from backend.app.connectors.diuroutine import sync_diu_routine
 from backend.app.core.database import get_session
 from backend.app.domains.schedule import service
 from backend.app.domains.schedule.models import BlockStatus
@@ -10,6 +11,7 @@ from backend.app.domains.schedule.schemas import (
     BlockShiftRequest,
     BlockShiftResponse,
     BlockStatusUpdate,
+    DiuRoutineSyncSummary,
     MaterializeRequest,
     RoutineTemplateCreate,
     RoutineTemplateRead,
@@ -120,4 +122,18 @@ def shift_schedule_block(
     return BlockShiftResponse(
         shifted_block=ScheduleBlockRead.model_validate(shifted),
         adjustments=[ScheduleAdjustmentRead.model_validate(a) for a in adjustments],
+    )
+
+
+@router.post("/sync-diu", response_model=DiuRoutineSyncSummary)
+async def sync_diu_schedule(session: SessionDep) -> DiuRoutineSyncSummary:
+    """Sync weekly DIU class routine into RoutineTemplate rows."""
+    result = await sync_diu_routine(session)
+    return DiuRoutineSyncSummary(
+        added=result.added,
+        updated=result.updated,
+        deactivated=result.deactivated,
+        unchanged=result.unchanged,
+        notified=result.notified,
+        skipped_empty_fetch=result.skipped_empty_fetch,
     )

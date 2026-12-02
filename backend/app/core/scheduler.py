@@ -3,6 +3,8 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlmodel import Session
 
+from backend.app.connectors.diu_notices import sync_diu_notices
+from backend.app.connectors.diuroutine import sync_diu_routine
 from backend.app.connectors.gmail import sync_all_gmail_accounts
 from backend.app.connectors.telegram_bot import telegram_bot
 from backend.app.connectors.telegram_user import sync_telegram_watched_chats
@@ -57,6 +59,27 @@ async def run_inbox_sync_job() -> None:
         )
 
 
+async def run_diu_notices_job() -> None:
+    """Poll the DIU SWE notice board every 4 hours."""
+    with Session(engine) as session:
+        count = await sync_diu_notices(session)
+    if count:
+        logger.info("DIU notice sync ingested %d new notice(s)", count)
+
+
+async def run_diu_routine_job() -> None:
+    """Daily diff & sync of the DIU class routine."""
+    with Session(engine) as session:
+        summary = await sync_diu_routine(session)
+    logger.info(
+        "DIU routine sync finished: added=%d updated=%d deactivated=%d skipped=%s",
+        summary.added,
+        summary.updated,
+        summary.deactivated,
+        summary.skipped_empty_fetch,
+    )
+
+
 def create_scheduler() -> AsyncIOScheduler:
     """Configure APScheduler jobs in Asia/Dhaka."""
     settings = get_settings()
@@ -91,6 +114,21 @@ def create_scheduler() -> AsyncIOScheduler:
         trigger="interval",
         minutes=10,
         id="inbox_connector_sync",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        run_diu_notices_job,
+        trigger="interval",
+        hours=4,
+        id="diu_notices_sync",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        run_diu_routine_job,
+        trigger="cron",
+        hour=6,
+        minute=30,
+        id="diu_routine_sync",
         replace_existing=True,
     )
     return scheduler

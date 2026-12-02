@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session
 
+from backend.app.connectors.diu_notices import sync_diu_notices
 from backend.app.connectors.gmail import sync_all_gmail_accounts
 from backend.app.connectors.telegram_user import sync_telegram_watched_chats
 from backend.app.core.database import get_session
@@ -59,11 +60,13 @@ def mark_event_read(event_id: int, session: SessionDep) -> UnifiedEventRead:
 
 @router.post("/sync", response_model=SyncSummary)
 async def sync_connectors(session: SessionDep) -> SyncSummary:
-    """Manually trigger Gmail and Telegram user-channel ingestion."""
+    """Manually trigger Gmail, Telegram, and DIU SWE notice ingestion."""
     gmail_count = await sync_all_gmail_accounts(session)
     telegram_count = await sync_telegram_watched_chats(session)
+    diu_count = await sync_diu_notices(session)
     return SyncSummary(
         gmail_ingested=gmail_count,
         telegram_ingested=telegram_count,
-        total_ingested=gmail_count + telegram_count,
+        diu_notices_ingested=diu_count,
+        total_ingested=gmail_count + telegram_count + diu_count,
     )

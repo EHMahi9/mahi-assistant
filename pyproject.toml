@@ -27,6 +27,8 @@ connectors = [
     "google-api-python-client>=2.154.0",
     "google-auth-oauthlib>=1.2.1",
     "google-genai>=1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "pypdf>=5.0.0",
 ]
 
 [tool.pytest.ini_options]

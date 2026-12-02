@@ -78,7 +78,7 @@ export default function InboxPage() {
       const summary = await triggerSync();
       await loadFeed();
       setBanner(
-        `Synced ${summary.total_ingested} new event(s) (${summary.gmail_ingested} Gmail, ${summary.telegram_ingested} Telegram).`
+        `Synced ${summary.total_ingested} new event(s) (${summary.gmail_ingested} Gmail, ${summary.telegram_ingested} Telegram, ${summary.diu_notices_ingested} DIU Notices).`
       );
     } catch (err) {
       setBanner(err instanceof ApiError ? err.detail : "Sync failed.");

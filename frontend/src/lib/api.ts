@@ -5,6 +5,7 @@ import type {
   CheckInCreate,
   CheckInRead,
   CheckInReplyResponse,
+  DiuRoutineSyncSummary,
   EventCategory,
   HabitsTodaySummary,
   JobListingRead,
@@ -140,6 +141,12 @@ export async function createTemplate(
   return apiFetch<RoutineTemplate>("/api/schedule/templates", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function syncDiuRoutine(): Promise<DiuRoutineSyncSummary> {
+  return apiFetch<DiuRoutineSyncSummary>("/api/schedule/sync-diu", {
+    method: "POST",
   });
 }
 

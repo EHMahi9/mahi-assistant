@@ -190,7 +190,11 @@ async def test_stage2_mocked_llm_classifier_for_ambiguous_message(db_session: Se
     assert len(notifications) == 1
 
 
-def test_priority_feed_sorting_and_filters(client: TestClient, db_session: Session) -> None:
+def test_priority_feed_sorting_and_filters(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """GET /api/inbox/feed sorts by urgency_score DESC and honors unread_only & category."""
     account = inbox_service.get_or_create_account(
         db_session,
@@ -268,6 +272,19 @@ def test_priority_feed_sorting_and_filters(client: TestClient, db_session: Sessi
     assert mark_resp.json()["is_read"] is True
 
     # POST /api/inbox/sync gracefully no-ops when connectors are unconfigured
-    sync_resp = client.post("/api/inbox/sync")
+    from backend.app.core.config import get_settings
+
+    monkeypatch.setenv("DIU_NOTICE_URL", "")
+    get_settings.cache_clear()
+    try:
+        sync_resp = client.post("/api/inbox/sync")
+    finally:
+        monkeypatch.delenv("DIU_NOTICE_URL", raising=False)
+        get_settings.cache_clear()
     assert sync_resp.status_code == 200
-    assert sync_resp.json() == {"gmail_ingested": 0, "telegram_ingested": 0, "total_ingested": 0}
+    assert sync_resp.json() == {
+        "gmail_ingested": 0,
+        "telegram_ingested": 0,
+        "diu_notices_ingested": 0,
+        "total_ingested": 0,
+    }

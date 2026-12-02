@@ -139,3 +139,14 @@ class BlockShiftResponse(BaseModel):
 
     shifted_block: ScheduleBlockRead
     adjustments: list[ScheduleAdjustmentRead]
+
+
+class DiuRoutineSyncSummary(BaseModel):
+    """Summary returned after syncing DIU routine slots into RoutineTemplate."""
+
+    added: int = 0
+    updated: int = 0
+    deactivated: int = 0
+    unchanged: int = 0
+    notified: bool = False
+    skipped_empty_fetch: bool = False

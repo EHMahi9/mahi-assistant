@@ -94,4 +94,5 @@ class SyncSummary(BaseModel):
 
     gmail_ingested: int = 0
     telegram_ingested: int = 0
+    diu_notices_ingested: int = 0
     total_ingested: int = 0
