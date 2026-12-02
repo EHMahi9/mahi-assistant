@@ -164,6 +164,7 @@ class JobApplyRequest(BaseModel):
 
     recipient_email: str | None = Field(default=None, max_length=320)
     subject: str | None = Field(default=None, max_length=300)
+    explicit_approval: bool = False
 
 
 class JobApplyResponse(BaseModel):

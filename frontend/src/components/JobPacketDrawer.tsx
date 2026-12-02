@@ -85,10 +85,10 @@ export function JobPacketDrawer({
     setActionError(null);
     try {
       const trimmedEmail = recipientEmail.trim();
-      const result = await applyToJob(
-        job.id,
-        trimmedEmail ? { recipient_email: trimmedEmail } : undefined
-      );
+      const result = await applyToJob(job.id, {
+        explicit_approval: true,
+        ...(trimmedEmail ? { recipient_email: trimmedEmail } : {}),
+      });
       setApplyResult(result);
       if (result.pipeline_status !== job.pipeline_status && onJobUpdated) {
         onJobUpdated({ ...job, pipeline_status: result.pipeline_status });

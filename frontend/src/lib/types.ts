@@ -340,6 +340,7 @@ export interface PdfExportResponse {
 export interface JobApplyRequest {
   recipient_email?: string | null;
   subject?: string | null;
+  explicit_approval?: boolean;
 }
 
 export type JobApplyMode = "web_form" | "email";

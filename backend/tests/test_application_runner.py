@@ -294,7 +294,10 @@ def test_apply_web_form_pauses_for_review_and_enforces_gates(
             unsafe_job.id,
             generator=FakePacketGenerator(),
         )
-        unsafe_resp = client.post(f"/api/jobs/{unsafe_job.id}/apply", json={})
+        unsafe_resp = client.post(
+            f"/api/jobs/{unsafe_job.id}/apply",
+            json={"explicit_approval": True},
+        )
         assert unsafe_resp.status_code == 400
         assert len(fake_playwright.calls) == 0
 
@@ -302,7 +305,10 @@ def test_apply_web_form_pauses_for_review_and_enforces_gates(
     jobs_service.update_pipeline_status(
         db_session, no_packet_job.id, JobPipelineStatus.PACKET_READY
     )
-    apply_resp = client.post(f"/api/jobs/{no_packet_job.id}/apply")
+    apply_resp = client.post(
+        f"/api/jobs/{no_packet_job.id}/apply",
+        json={"explicit_approval": True},
+    )
     assert apply_resp.status_code == 200
     data = apply_resp.json()
     assert data["mode"] == "web_form"
@@ -332,7 +338,10 @@ def test_apply_direct_email_respects_allow_gmail_auto_send_flag(
     )
 
     # Default ALLOW_GMAIL_AUTO_SEND=false -> draft_ready, zero external dispatches
-    draft_resp = client.post(f"/api/jobs/{mailto_job.id}/apply", json={})
+    draft_resp = client.post(
+        f"/api/jobs/{mailto_job.id}/apply",
+        json={"explicit_approval": True},
+    )
     assert draft_resp.status_code == 200
     draft_data = draft_resp.json()
     assert draft_data["mode"] == "email"
@@ -353,7 +362,10 @@ def test_apply_direct_email_respects_allow_gmail_auto_send_flag(
 
     send_resp = client.post(
         f"/api/jobs/{mailto_job.id}/apply",
-        json={"recipient_email": "direct-recruiter@remotecorp.dev"},
+        json={
+            "recipient_email": "direct-recruiter@remotecorp.dev",
+            "explicit_approval": True,
+        },
     )
     assert send_resp.status_code == 200
     send_data = send_resp.json()

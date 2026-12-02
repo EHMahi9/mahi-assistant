@@ -11,6 +11,11 @@ from backend.app.connectors.application_runner import (
     run_assisted_application,
 )
 from backend.app.connectors.telegram_bot import telegram_bot
+from backend.app.core.firewall import (
+    ActionTier,
+    classify_content_trust,
+    enforce_action_policy,
+)
 from backend.app.domains.inbox.models import UnifiedEvent
 from backend.app.domains.jobs.generator import (
     ApplicationPacketGenerator,
@@ -264,6 +269,7 @@ async def apply_to_job(
     *,
     recipient_email: str | None = None,
     email_subject: str | None = None,
+    has_explicit_approval: bool = False,
     exports_dir: Path | None = None,
     playwright_runner: PlaywrightRunner | None = None,
     email_dispatcher: EmailDispatcher | None = None,
@@ -288,6 +294,28 @@ async def apply_to_job(
     profile = session.exec(select(UserProfile)).first()
     if profile is None:
         raise ValueError("UserProfile must be configured before running assisted application.")
+
+    source_event = (
+        session.get(UnifiedEvent, job.source_event_id)
+        if job.source_event_id is not None
+        else None
+    )
+    source_type = (
+        source_event.source_type if source_event is not None else "scraped_job_description"
+    )
+    trust_level = classify_content_trust(
+        source_type=source_type,
+        platform=job.source_platform,
+    )
+    enforce_action_policy(
+        ActionTier.EXTERNAL_SIDE_EFFECT,
+        trust_level,
+        has_explicit_approval=has_explicit_approval,
+        reason=(
+            f"Assisted application dispatch for job {job_id} ({job.title} @ {job.company}) "
+            f"with source '{job.source_platform}'."
+        ),
+    )
 
     pdf_result = export_resume_markdown_to_pdf(
         job_id=job_id,

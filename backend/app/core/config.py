@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     APPLICATION_EXPORTS_DIR: str = "data/applications"
     PLAYWRIGHT_HEADLESS: bool = False
     ALLOW_GMAIL_AUTO_SEND: bool = False
+    FIREWALL_STRICT_MODE: bool = True
+    MCP_SERVER_NAME: str = "mahi-assistant"
 
     @field_validator(
         "TELEGRAM_OWNER_CHAT_ID",

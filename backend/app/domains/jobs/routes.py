@@ -10,6 +10,7 @@ from backend.app.connectors.application_runner import (
     PlaywrightRunner,
 )
 from backend.app.core.database import get_session
+from backend.app.core.firewall import FirewallPolicyError
 from backend.app.domains.jobs import service
 from backend.app.domains.jobs.models import JobPipelineStatus
 from backend.app.domains.jobs.schemas import (
@@ -155,9 +156,12 @@ async def apply_to_job(
             job_id,
             recipient_email=payload.recipient_email if payload else None,
             email_subject=payload.subject if payload else None,
+            has_explicit_approval=payload.explicit_approval if payload else False,
             playwright_runner=playwright_runner,
             email_dispatcher=email_dispatcher,
         )
+    except FirewallPolicyError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (ValueError, RuntimeError) as exc:

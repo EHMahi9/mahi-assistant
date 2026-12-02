@@ -32,6 +32,9 @@ connectors = [
     "fpdf2>=2.8.0",
     "playwright>=1.49.0",
 ]
+mcp = [
+    "mcp>=1.0.0",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
