@@ -1,0 +1,312 @@
+export type BlockStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "missed"
+  | "rescheduled"
+  | "skipped";
+
+export interface RoutineTemplate {
+  id: number;
+  title: string;
+  course_or_tag: string | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  location: string | null;
+  category: string;
+  flexible: boolean;
+  priority: number;
+  is_active: boolean;
+}
+
+export interface RoutineTemplateCreate {
+  title: string;
+  course_or_tag?: string | null;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  location?: string | null;
+  category?: string;
+  flexible?: boolean;
+  priority?: number;
+  is_active?: boolean;
+}
+
+export interface ScheduleBlock {
+  id: number;
+  routine_template_id: number | null;
+  title: string;
+  category: string;
+  scheduled_start: string;
+  scheduled_end: string;
+  status: BlockStatus;
+  priority: number;
+  flexible: boolean;
+  completion_note: string | null;
+  verified_at: string | null;
+}
+
+export interface ScheduleAdjustment {
+  id: number;
+  schedule_block_id: number;
+  old_start: string;
+  old_end: string;
+  new_start: string;
+  new_end: string;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface BlockShiftRequest {
+  offset_minutes?: number;
+  new_start?: string;
+  reason?: string | null;
+}
+
+export interface BlockShiftResponse {
+  shifted_block: ScheduleBlock;
+  adjustments: ScheduleAdjustment[];
+}
+
+export type TriggerType = "scheduled" | "post_task" | "overdue_task" | "meal_check";
+export type CheckInChannel = "desktop_ui" | "telegram_bot";
+export type MealType = "breakfast" | "lunch" | "dinner" | "snack" | "drink";
+export type ActivityType =
+  | "study"
+  | "coding"
+  | "gaming"
+  | "class"
+  | "rest"
+  | "errand"
+  | "other";
+
+export interface CheckInCreate {
+  trigger_type?: TriggerType;
+  related_block_id?: number | null;
+  prompt_text: string;
+  channel?: CheckInChannel;
+}
+
+export interface CheckInRead {
+  id: number;
+  trigger_type: string;
+  related_block_id: number | null;
+  prompt_text: string;
+  channel: string;
+  asked_at: string;
+  raw_response: string | null;
+  responded_at: string | null;
+  parsed_payload_json: string | null;
+}
+
+export interface FoodLogRead {
+  id: number;
+  checkin_id: number | null;
+  meal_type: string;
+  items_summary: string;
+  eaten_at: string;
+  notes: string | null;
+}
+
+export interface ActivityLogRead {
+  id: number;
+  checkin_id: number | null;
+  schedule_block_id: number | null;
+  activity_type: string;
+  details: string;
+  started_at: string;
+  ended_at: string | null;
+  duration_minutes: number | null;
+  recommended_next_action: string | null;
+}
+
+export interface CheckInReplyResponse {
+  checkin: CheckInRead;
+  food_logs: FoodLogRead[];
+  activity_logs: ActivityLogRead[];
+  recommended_next_action: string;
+}
+
+export interface HabitsTodaySummary {
+  food_logs: FoodLogRead[];
+  activity_logs: ActivityLogRead[];
+  pending_checkins: CheckInRead[];
+}
+
+export type EventCategory =
+  | "academic"
+  | "job_opportunity"
+  | "urgent_personal"
+  | "social"
+  | "low_priority";
+
+export const EVENT_CATEGORIES: EventCategory[] = [
+  "academic",
+  "job_opportunity",
+  "urgent_personal",
+  "social",
+  "low_priority",
+];
+
+export interface UnifiedEventRead {
+  id: number;
+  account_id: number;
+  external_id: string;
+  source_type: string;
+  sender_name: string;
+  sender_handle: string | null;
+  subject_or_chat: string | null;
+  body_preview: string;
+  received_at: string;
+  urgency_score: number;
+  category: EventCategory;
+  notified_user: boolean;
+  is_read: boolean;
+  action_required: boolean;
+}
+
+export interface SyncSummary {
+  gmail_ingested: number;
+  telegram_ingested: number;
+  total_ingested: number;
+}
+
+export type SkillDomain =
+  | "backend"
+  | "frontend"
+  | "cybersecurity"
+  | "systems"
+  | "cs_core";
+
+export const SKILL_DOMAINS: SkillDomain[] = [
+  "backend",
+  "frontend",
+  "cybersecurity",
+  "systems",
+  "cs_core",
+];
+
+export type SkillStatus = "not_started" | "learning" | "practicing" | "completed";
+
+export const SKILL_STATUSES: SkillStatus[] = [
+  "not_started",
+  "learning",
+  "practicing",
+  "completed",
+];
+
+export interface SkillNodeCreate {
+  name: string;
+  domain: SkillDomain;
+  proficiency_level?: number;
+  status?: SkillStatus;
+  target_priority?: number;
+}
+
+export interface SkillNodeRead {
+  id: number;
+  name: string;
+  domain: SkillDomain;
+  proficiency_level: number;
+  status: SkillStatus;
+  target_priority: number;
+  last_practiced_at: string | null;
+}
+
+export interface SkillProgressCreate {
+  summary: string;
+  progress_delta: number;
+  activity_log_id?: number | null;
+}
+
+export interface SkillProgressRead {
+  id: number;
+  skill_node_id: number;
+  activity_log_id: number | null;
+  summary: string;
+  progress_delta: number;
+  logged_at: string;
+}
+
+export interface SkillProgressResponse {
+  node: SkillNodeRead;
+  log: SkillProgressRead;
+}
+
+export interface NextSkillRecommendation {
+  skill_name: string;
+  domain: SkillDomain | null;
+  existing_node_id: number | null;
+  proficiency_level: number;
+  target_priority: number;
+  remote_job_demand_count: number;
+  score: number;
+  suggested_topic: string;
+  rationale: string;
+}
+
+export type JobSourcePlatform = "linkedin" | "job_board" | "email" | "referral";
+
+export type JobPipelineStatus =
+  | "new"
+  | "notified"
+  | "approved"
+  | "packet_ready"
+  | "applied"
+  | "interview"
+  | "rejected"
+  | "ignored";
+
+export const JOB_PIPELINE_STATUSES: JobPipelineStatus[] = [
+  "new",
+  "notified",
+  "approved",
+  "packet_ready",
+  "applied",
+  "interview",
+  "rejected",
+  "ignored",
+];
+
+export interface UserProfileUpsert {
+  full_name: string;
+  headline: string;
+  education: Array<Record<string, unknown>>;
+  projects: Array<Record<string, unknown>>;
+  skills_summary: string[];
+  links: Record<string, string>;
+  voice_style_guide: string;
+}
+
+export interface UserProfileRead extends UserProfileUpsert {
+  id: number;
+  updated_at: string;
+}
+
+export interface JobListingRead {
+  id: number;
+  source_event_id: number | null;
+  source_platform: JobSourcePlatform;
+  title: string;
+  company: string;
+  location_or_mode: string;
+  is_remote: boolean;
+  url: string;
+  description_text: string | null;
+  required_skills: string[];
+  match_score: number;
+  missing_skills: string[];
+  pipeline_status: JobPipelineStatus;
+  discovered_at: string;
+}
+
+export interface ApplicationPacketRead {
+  id: number;
+  job_listing_id: number;
+  tailored_resume_md: string;
+  cover_letter_text: string;
+  screening_answers: Record<string, string>;
+  missing_info_flags: string[];
+  created_at: string;
+}
