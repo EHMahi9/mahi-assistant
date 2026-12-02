@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   CalendarClock,
   CheckCircle2,
@@ -11,11 +12,13 @@ import {
   MoveRight,
   Plus,
   RefreshCw,
+  ShieldCheck,
   XCircle,
 } from "lucide-react";
 import { PlanShiftDrawer } from "@/components/PlanShiftDrawer";
 import {
   ApiError,
+  checkWindowGuard,
   completeBlock,
   createTemplate,
   getTemplates,
@@ -23,6 +26,7 @@ import {
   getWeeklyPostMortem,
   materializeToday,
   missBlock,
+  shiftBlock,
   syncDiuRoutine,
 } from "@/lib/api";
 import { DAY_NAMES, formatDhakaTime, formatLabel } from "@/lib/format";
@@ -30,6 +34,7 @@ import type {
   RoutineTemplate,
   ScheduleBlock,
   WeeklyPostMortemRead,
+  WindowGuardStatus,
 } from "@/lib/types";
 
 export default function SchedulePage() {
@@ -38,6 +43,11 @@ export default function SchedulePage() {
   const [postMortem, setPostMortem] = useState<WeeklyPostMortemRead | null>(
     null
   );
+  const [windowGuard, setWindowGuard] = useState<WindowGuardStatus | null>(
+    null
+  );
+  const [checkingWindow, setCheckingWindow] = useState(false);
+  const [shiftingDrift, setShiftingDrift] = useState(false);
   const [lookbackDays, setLookbackDays] = useState<number>(7);
   const [loading, setLoading] = useState(true);
   const [shiftTarget, setShiftTarget] = useState<ScheduleBlock | null>(null);
@@ -61,14 +71,16 @@ export default function SchedulePage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [todayBlocks, allTemplates, pm] = await Promise.all([
+      const [todayBlocks, allTemplates, pm, wg] = await Promise.all([
         getTodaySchedule(),
         getTemplates(),
         getWeeklyPostMortem(lookbackDays),
+        checkWindowGuard(),
       ]);
       setBlocks(todayBlocks);
       setTemplates(allTemplates);
       setPostMortem(pm);
+      setWindowGuard(wg);
     } catch (err) {
       setMessage({
         type: "error",
@@ -84,15 +96,17 @@ export default function SchedulePage() {
     let active = true;
     const run = async () => {
       try {
-        const [todayBlocks, allTemplates, pm] = await Promise.all([
+        const [todayBlocks, allTemplates, pm, wg] = await Promise.all([
           getTodaySchedule(),
           getTemplates(),
           getWeeklyPostMortem(lookbackDays),
+          checkWindowGuard(),
         ]);
         if (active) {
           setBlocks(todayBlocks);
           setTemplates(allTemplates);
           setPostMortem(pm);
+          setWindowGuard(wg);
         }
       } catch (err) {
         if (active) {
@@ -199,6 +213,51 @@ export default function SchedulePage() {
     }
   };
 
+  const handleCheckWindow = async () => {
+    setCheckingWindow(true);
+    try {
+      const wg = await checkWindowGuard();
+      setWindowGuard(wg);
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text:
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to check window guardian.",
+      });
+    } finally {
+      setCheckingWindow(false);
+    }
+  };
+
+  const handleDriftShift30 = async () => {
+    if (!windowGuard?.active_block_id) return;
+    setShiftingDrift(true);
+    setMessage(null);
+    try {
+      const res = await shiftBlock(windowGuard.active_block_id, {
+        offset_minutes: windowGuard.proposed_shift_minutes ?? 30,
+        reason: "Flow Guardian drift recovery",
+      });
+      await loadData();
+      setMessage({
+        type: "info",
+        text: `Shifted "${res.shifted_block.title}" +${windowGuard.proposed_shift_minutes ?? 30}m (${res.adjustments.length} adjustment(s)).`,
+      });
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text:
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to shift active block.",
+      });
+    } finally {
+      setShiftingDrift(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -255,6 +314,63 @@ export default function SchedulePage() {
           }`}
         >
           {message.text}
+        </div>
+      )}
+
+      {windowGuard && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+            windowGuard.mode === "flow"
+              ? "border-teal-500/40 bg-teal-500/10 text-teal-200"
+              : windowGuard.mode === "drifting"
+              ? "border-amber-500/45 bg-amber-500/10 text-amber-200"
+              : "border-slate-800 bg-[#0A0A2A]/75 text-slate-300"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            {windowGuard.mode === "drifting" ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+            ) : (
+              <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-400" />
+            )}
+            <span className="rounded-md border border-current/30 bg-[#0A0A2A]/70 px-2 py-0.5 font-mono text-[11px] uppercase">
+              {windowGuard.mode === "flow"
+                ? `Flow Mode (Alerts ≥ ${windowGuard.effective_urgency_floor})`
+                : windowGuard.mode === "drifting"
+                ? `Drifting (${windowGuard.off_task_minutes}m)`
+                : formatLabel(windowGuard.mode)}
+            </span>
+            <span>{windowGuard.message}</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {windowGuard.drift_detected &&
+              windowGuard.active_block_id !== null &&
+              windowGuard.active_block_flexible && (
+                <button
+                  type="button"
+                  disabled={shiftingDrift}
+                  onClick={() => void handleDriftShift30()}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  <MoveRight className="h-3 w-3" />
+                  {shiftingDrift
+                    ? "Shifting..."
+                    : `Shift +${windowGuard.proposed_shift_minutes ?? 30}m`}
+                </button>
+              )}
+            <button
+              type="button"
+              disabled={checkingWindow}
+              onClick={() => void handleCheckWindow()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#141B2D] px-2.5 py-1 text-[11px] text-slate-200 hover:border-cyan-500/40 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3 w-3 text-cyan-400 ${checkingWindow ? "animate-spin" : ""}`}
+              />
+              Check Window
+            </button>
+          </div>
         </div>
       )}
 

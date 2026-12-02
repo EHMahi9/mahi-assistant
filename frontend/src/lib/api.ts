@@ -32,6 +32,8 @@ import type {
   UserProfileRead,
   UserProfileUpsert,
   WeeklyPostMortemRead,
+  WindowGuardStatus,
+  WindowSnapshotInput,
 } from "./types";
 
 const API_BASE_URL = (
@@ -163,6 +165,15 @@ export async function getWeeklyPostMortem(
 ): Promise<WeeklyPostMortemRead> {
   const suffix = days !== undefined ? `?days=${encodeURIComponent(days)}` : "";
   return apiFetch<WeeklyPostMortemRead>(`/api/schedule/postmortem${suffix}`);
+}
+
+export async function checkWindowGuard(
+  snapshot?: WindowSnapshotInput
+): Promise<WindowGuardStatus> {
+  return apiFetch<WindowGuardStatus>("/api/schedule/window-check", {
+    method: "POST",
+    body: snapshot ? JSON.stringify(snapshot) : undefined,
+  });
 }
 
 // ---------- Habits ----------

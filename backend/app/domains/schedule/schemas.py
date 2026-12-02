@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from enum import StrEnum
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -200,3 +201,49 @@ class WeeklyPostMortemRead(BaseModel):
     habits: PostMortemHabitsStats
     skills: PostMortemSkillsStats
     recommendations: list[str]
+
+
+class WindowGuardMode(StrEnum):
+    """Operational focus/drift classification for the active desktop window."""
+
+    FLOW = "flow"
+    DRIFTING = "drifting"
+    IDLE = "idle"
+    NORMAL = "normal"
+
+
+class WindowSnapshot(BaseModel):
+    """Privacy-safe metadata snapshot of the active desktop window (no screenshots/keystrokes)."""
+
+    app_name: str = Field(default="", max_length=200)
+    window_title: str = Field(default="", max_length=500)
+    idle_seconds: int = Field(default=0, ge=0)
+    observed_at: datetime | None = None
+    sustained_minutes: int | None = Field(default=None, ge=0)
+
+
+class WindowGuardStatus(BaseModel):
+    """Evaluated Flow-State & Drift Guardian status in Asia/Dhaka."""
+
+    mode: WindowGuardMode
+    observer_available: bool
+    suppress_low_urgency_alerts: bool
+    effective_urgency_floor: int
+    drift_detected: bool
+    off_task_minutes: int = 0
+    proposed_shift_minutes: int | None = None
+    active_block_id: int | None = None
+    active_block_title: str | None = None
+    active_block_flexible: bool | None = None
+    app_name: str = ""
+    window_title: str = ""
+    idle_seconds: int = 0
+    message: str
+    suggested_action: str | None = None
+    checked_at: datetime
+
+    @field_validator("checked_at", mode="after")
+    @classmethod
+    def convert_checked_at_to_local(cls, value: datetime) -> datetime:
+        """Convert checked_at timestamp to Asia/Dhaka at the API boundary."""
+        return to_local_tz(value)

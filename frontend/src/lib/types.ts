@@ -348,6 +348,35 @@ export interface WeeklyPostMortemRead {
   recommendations: string[];
 }
 
+export type WindowGuardMode = "flow" | "drifting" | "idle" | "normal";
+
+export interface WindowSnapshotInput {
+  app_name?: string;
+  window_title?: string;
+  idle_seconds?: number;
+  observed_at?: string | null;
+  sustained_minutes?: number | null;
+}
+
+export interface WindowGuardStatus {
+  mode: WindowGuardMode;
+  observer_available: boolean;
+  suppress_low_urgency_alerts: boolean;
+  effective_urgency_floor: number;
+  drift_detected: boolean;
+  off_task_minutes: number;
+  proposed_shift_minutes: number | null;
+  active_block_id: number | null;
+  active_block_title: string | null;
+  active_block_flexible: boolean | null;
+  app_name: string;
+  window_title: string;
+  idle_seconds: number;
+  message: string;
+  suggested_action: string | null;
+  checked_at: string;
+}
+
 export type JobSourcePlatform = "linkedin" | "job_board" | "email" | "referral";
 
 export type JobPipelineStatus =

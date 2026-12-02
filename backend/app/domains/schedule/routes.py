@@ -18,10 +18,25 @@ from backend.app.domains.schedule.schemas import (
     ScheduleAdjustmentRead,
     ScheduleBlockRead,
     WeeklyPostMortemRead,
+    WindowGuardStatus,
+    WindowSnapshot,
+)
+from backend.app.domains.schedule.window_guardian import (
+    WindowObserver,
+    ZorinWindowObserver,
+    evaluate_window_state,
 )
 
 router = APIRouter(prefix="/api/schedule", tags=["schedule"])
 SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def get_window_observer() -> WindowObserver:
+    """Provide the default Zorin OS window observer (overridable in tests)."""
+    return ZorinWindowObserver()
+
+
+ObserverDep = Annotated[WindowObserver, Depends(get_window_observer)]
 
 
 @router.post(
@@ -147,3 +162,14 @@ def get_schedule_postmortem(
 ) -> WeeklyPostMortemRead:
     """Compute cross-domain weekly engineering post-mortem in Asia/Dhaka (clamped 1..90 days)."""
     return postmortem.compute_weekly_postmortem(session, days=days)
+
+
+@router.post("/window-check", response_model=WindowGuardStatus)
+def check_window_guard(
+    session: SessionDep,
+    observer: ObserverDep,
+    payload: WindowSnapshot | None = None,
+) -> WindowGuardStatus:
+    """Evaluate Flow Mode or off-task Drift from an explicit snapshot or live Zorin observer."""
+    snapshot = payload if payload is not None else observer.observe()
+    return evaluate_window_state(session, snapshot)

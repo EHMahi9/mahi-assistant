@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     GIT_SCAN_ROOTS: str = ""
     GIT_SCAN_MAX_COMMITS: int = 100
     POSTMORTEM_LOOKBACK_DAYS: int = 7
+    WINDOW_GUARD_ENABLED: bool = False
+    WINDOW_GUARD_DRIFT_MINUTES: int = 15
+    WINDOW_GUARD_FOCUS_URGENCY_FLOOR: int = 90
 
     @field_validator(
         "TELEGRAM_OWNER_CHAT_ID",
