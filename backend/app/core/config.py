@@ -45,8 +45,14 @@ class Settings(BaseSettings):
     DIU_SECTION: str = "K"
     DIU_NOTICE_URL: str = "https://daffodilvarsity.edu.bd/department/swe/notice"
     DIU_ROUTINE_URL: str = "https://www.diuroutine.com/"
+    WHATSAPP_WEBHOOK_SECRET: str | None = None
 
-    @field_validator("TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_API_ID", mode="before")
+    @field_validator(
+        "TELEGRAM_OWNER_CHAT_ID",
+        "TELEGRAM_API_ID",
+        "WHATSAPP_WEBHOOK_SECRET",
+        mode="before",
+    )
     @classmethod
     def _empty_str_to_none(cls, value: object) -> object:
         """Treat blank env vars from .env (e.g. TELEGRAM_API_ID=) as None."""

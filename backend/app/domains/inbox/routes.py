@@ -1,15 +1,23 @@
+import hmac
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlmodel import Session
 
 from backend.app.connectors.diu_notices import sync_diu_notices
 from backend.app.connectors.gmail import sync_all_gmail_accounts
 from backend.app.connectors.telegram_user import sync_telegram_watched_chats
+from backend.app.core.config import get_settings
 from backend.app.core.database import get_session
 from backend.app.domains.inbox import service
-from backend.app.domains.inbox.models import EventCategory
-from backend.app.domains.inbox.schemas import SyncSummary, UnifiedEventIngest, UnifiedEventRead
+from backend.app.domains.inbox.models import EventCategory, Platform, SourceType
+from backend.app.domains.inbox.schemas import (
+    SyncSummary,
+    UnifiedEventIngest,
+    UnifiedEventRead,
+    WhatsAppWebhookPayload,
+    WhatsAppWebhookResponse,
+)
 
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -69,4 +77,44 @@ async def sync_connectors(session: SessionDep) -> SyncSummary:
         telegram_ingested=telegram_count,
         diu_notices_ingested=diu_count,
         total_ingested=gmail_count + telegram_count + diu_count,
+    )
+
+
+@router.post("/webhooks/whatsapp", response_model=WhatsAppWebhookResponse)
+async def receive_whatsapp_webhook(
+    payload: WhatsAppWebhookPayload,
+    session: SessionDep,
+    x_webhook_secret: Annotated[str | None, Header(alias="X-Webhook-Secret")] = None,
+) -> WhatsAppWebhookResponse:
+    """Ingest read-only WhatsApp messages forwarded from an external Baileys bridge."""
+    settings = get_settings()
+    if settings.WHATSAPP_WEBHOOK_SECRET:
+        if not x_webhook_secret or not hmac.compare_digest(
+            x_webhook_secret, settings.WHATSAPP_WEBHOOK_SECRET
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing X-Webhook-Secret",
+            )
+
+    cleaned_text = (payload.text or "").strip()
+    if not cleaned_text:
+        return WhatsAppWebhookResponse(ignored=True, reason="empty_or_non_text")
+
+    ingest_payload = UnifiedEventIngest(
+        platform=Platform.WHATSAPP,
+        account_label="WhatsApp (Read-Only)",
+        external_account_id="whatsapp-baileys",
+        external_id=f"{payload.chatId}:{payload.messageId}"[:255],
+        source_type=SourceType.CHAT_GROUP if payload.isGroup else SourceType.CHAT_DM,
+        sender_name=(payload.fromName.strip() or "Unknown")[:200],
+        sender_handle=(payload.fromNumber or payload.chatId)[:200],
+        subject_or_chat=(payload.chatName or payload.chatId)[:500],
+        body_preview=cleaned_text[:2000],
+        received_at=payload.received_at_utc(),
+    )
+    event = await service.ingest_event(session, ingest_payload)
+    return WhatsAppWebhookResponse(
+        ignored=False,
+        event=UnifiedEventRead.model_validate(event),
     )

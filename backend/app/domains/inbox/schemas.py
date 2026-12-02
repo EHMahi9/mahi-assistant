@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -96,3 +96,37 @@ class SyncSummary(BaseModel):
     telegram_ingested: int = 0
     diu_notices_ingested: int = 0
     total_ingested: int = 0
+
+
+class WhatsAppWebhookPayload(BaseModel):
+    """Incoming read-only webhook payload from whatsapp-baileys-bridge."""
+
+    messageId: str = Field(min_length=1, max_length=255)
+    chatId: str = Field(min_length=1, max_length=200)
+    chatName: str | None = Field(default=None, max_length=500)
+    fromName: str = Field(default="Unknown", max_length=200)
+    fromNumber: str | None = Field(default=None, max_length=200)
+    isGroup: bool = False
+    text: str | None = Field(default=None, max_length=4000)
+    timestamp: int | float | datetime | None = None
+
+    def received_at_utc(self) -> datetime | None:
+        """Normalize Unix seconds/milliseconds or datetime timestamp into UTC."""
+        if self.timestamp is None:
+            return None
+        if isinstance(self.timestamp, datetime):
+            if self.timestamp.tzinfo is None:
+                return self.timestamp.replace(tzinfo=UTC)
+            return self.timestamp.astimezone(UTC)
+        ts_seconds = float(self.timestamp)
+        if abs(ts_seconds) > 1e12:
+            ts_seconds /= 1000.0
+        return datetime.fromtimestamp(ts_seconds, tz=UTC)
+
+
+class WhatsAppWebhookResponse(BaseModel):
+    """Response returned by POST /api/inbox/webhooks/whatsapp."""
+
+    ignored: bool = False
+    reason: str | None = None
+    event: UnifiedEventRead | None = None
