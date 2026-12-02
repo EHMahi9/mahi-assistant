@@ -49,6 +49,18 @@ def build_post_task_keyboard(block_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def build_job_alert_keyboard(job_id: int) -> InlineKeyboardMarkup:
+    """Build inline action buttons for a remote high-match job alert."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Approve", callback_data=f"job:approve:{job_id}"),
+                InlineKeyboardButton("Ignore", callback_data=f"job:ignore:{job_id}"),
+            ]
+        ]
+    )
+
+
 def handle_owner_text(
     chat_id: int | None,
     text: str,
@@ -99,14 +111,37 @@ def handle_owner_callback(
         return None
 
     parts = callback_data.split(":")
-    if len(parts) != 3 or parts[0] != "block":
+    if len(parts) != 3 or parts[0] not in ("block", "job"):
         return "Unknown action."
 
-    action, raw_block_id = parts[1], parts[2]
+    entity_type, action, raw_entity_id = parts[0], parts[1], parts[2]
     try:
-        block_id = int(raw_block_id)
+        entity_id = int(raw_entity_id)
     except ValueError:
-        return "Invalid block ID."
+        return "Invalid ID."
+
+    if entity_type == "job":
+        from backend.app.domains.jobs import service as jobs_service
+        from backend.app.domains.jobs.models import JobPipelineStatus
+
+        with session_factory() as session:
+            try:
+                if action == "approve":
+                    packet = jobs_service.approve_job_and_generate_packet(session, entity_id)
+                    return (
+                        f"Approved job #{entity_id}. Application packet ready "
+                        f"({len(packet.missing_info_flags_json)} chars flags)."
+                    )
+                if action == "ignore":
+                    job = jobs_service.update_pipeline_status(
+                        session, entity_id, JobPipelineStatus.IGNORED
+                    )
+                    return f"Ignored '{job.title}' @ {job.company}."
+            except (LookupError, ValueError, RuntimeError) as exc:
+                return str(exc)
+        return "Unsupported job action."
+
+    block_id = entity_id
 
     with session_factory() as session:
         try:
@@ -194,6 +229,17 @@ class TelegramBotService:
             chat_id=settings.TELEGRAM_OWNER_CHAT_ID,
             text=text,
             reply_markup=build_post_task_keyboard(block_id),
+        )
+
+    async def send_job_alert(self, job_id: int, text: str) -> None:
+        """Send a remote-first job match alert with [Approve] and [Ignore] buttons."""
+        settings = get_settings()
+        if self._app is None or settings.TELEGRAM_OWNER_CHAT_ID is None:
+            return
+        await self._app.bot.send_message(
+            chat_id=settings.TELEGRAM_OWNER_CHAT_ID,
+            text=text,
+            reply_markup=build_job_alert_keyboard(job_id),
         )
 
     async def _on_text(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
