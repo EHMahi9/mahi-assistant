@@ -28,6 +28,10 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "sqlite:///./assistant.db"
     TIMEZONE: str = "Asia/Dhaka"
+    SCHEDULER_ENABLED: bool = True
+    TELEGRAM_BOT_TOKEN: str | None = None
+    TELEGRAM_OWNER_CHAT_ID: int | None = None
+    GEMINI_API_KEY: str | None = None
 
     @property
     def resolved_database_url(self) -> str:

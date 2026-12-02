@@ -1,0 +1,74 @@
+import logging
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from sqlmodel import Session
+
+from backend.app.connectors.telegram_bot import telegram_bot
+from backend.app.core.config import get_settings
+from backend.app.core.database import engine
+from backend.app.domains.habits import service as habits_service
+from backend.app.domains.habits.models import CheckInChannel, TriggerType
+from backend.app.domains.habits.schemas import CheckInCreate
+
+logger = logging.getLogger(__name__)
+
+
+async def run_overdue_checkin_job() -> None:
+    """Create post_task check-ins for overdue pending blocks and notify via Telegram."""
+    with Session(engine) as session:
+        prompts = habits_service.create_overdue_checkins(
+            session, channel=CheckInChannel.TELEGRAM_BOT
+        )
+    for prompt in prompts:
+        if prompt.related_block_id is not None:
+            await telegram_bot.send_post_task_checkin(
+                block_id=prompt.related_block_id,
+                text=prompt.prompt_text,
+            )
+
+
+async def run_daily_meal_activity_checkin(label: str) -> None:
+    """Create a scheduled meal/activity check-in and notify via Telegram."""
+    prompt_text = f"{label}: What have you eaten and worked on recently?"
+    with Session(engine) as session:
+        habits_service.create_checkin_prompt(
+            session,
+            CheckInCreate(
+                trigger_type=TriggerType.MEAL_CHECK,
+                prompt_text=prompt_text,
+                channel=CheckInChannel.TELEGRAM_BOT,
+            ),
+        )
+    await telegram_bot.send_message(prompt_text)
+
+
+def create_scheduler() -> AsyncIOScheduler:
+    """Configure APScheduler jobs in Asia/Dhaka."""
+    settings = get_settings()
+    scheduler = AsyncIOScheduler(timezone=settings.tz)
+    scheduler.add_job(
+        run_overdue_checkin_job,
+        trigger="interval",
+        minutes=5,
+        id="overdue_block_checkin",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        run_daily_meal_activity_checkin,
+        trigger="cron",
+        hour=14,
+        minute=30,
+        args=["Afternoon Check-In"],
+        id="daily_afternoon_checkin",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        run_daily_meal_activity_checkin,
+        trigger="cron",
+        hour=21,
+        minute=0,
+        args=["Evening Check-In"],
+        id="daily_evening_checkin",
+        replace_existing=True,
+    )
+    return scheduler
