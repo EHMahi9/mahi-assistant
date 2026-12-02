@@ -3,7 +3,9 @@ import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlmodel import Session
 
+from backend.app.connectors.gmail import sync_all_gmail_accounts
 from backend.app.connectors.telegram_bot import telegram_bot
+from backend.app.connectors.telegram_user import sync_telegram_watched_chats
 from backend.app.core.config import get_settings
 from backend.app.core.database import engine
 from backend.app.domains.habits import service as habits_service
@@ -42,6 +44,19 @@ async def run_daily_meal_activity_checkin(label: str) -> None:
     await telegram_bot.send_message(prompt_text)
 
 
+async def run_inbox_sync_job() -> None:
+    """Poll configured Gmail and Telegram user-channel connectors into the unified inbox."""
+    with Session(engine) as session:
+        gmail_count = await sync_all_gmail_accounts(session)
+        telegram_count = await sync_telegram_watched_chats(session)
+    if gmail_count or telegram_count:
+        logger.info(
+            "Inbox sync completed: gmail=%d, telegram=%d",
+            gmail_count,
+            telegram_count,
+        )
+
+
 def create_scheduler() -> AsyncIOScheduler:
     """Configure APScheduler jobs in Asia/Dhaka."""
     settings = get_settings()
@@ -69,6 +84,13 @@ def create_scheduler() -> AsyncIOScheduler:
         minute=0,
         args=["Evening Check-In"],
         id="daily_evening_checkin",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        run_inbox_sync_job,
+        trigger="interval",
+        minutes=10,
+        id="inbox_connector_sync",
         replace_existing=True,
     )
     return scheduler

@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str | None = None
     TELEGRAM_OWNER_CHAT_ID: int | None = None
     GEMINI_API_KEY: str | None = None
+    GMAIL_CREDENTIALS_PATH: str | None = None
+    GMAIL_DIU_TOKEN_PATH: str | None = None
+    GMAIL_PERSONAL_TOKEN_PATH: str | None = None
+    TELEGRAM_API_ID: int | None = None
+    TELEGRAM_API_HASH: str | None = None
+    TELEGRAM_SESSION_PATH: str | None = None
+    TELEGRAM_WATCHED_CHATS: str | None = None
+    URGENCY_NOTIFY_THRESHOLD: int = 75
 
     @property
     def resolved_database_url(self) -> str:

@@ -7,6 +7,7 @@ from backend.app.connectors.telegram_bot import telegram_bot
 from backend.app.core.config import get_settings
 from backend.app.core.scheduler import create_scheduler
 from backend.app.domains.habits.routes import router as habits_router
+from backend.app.domains.inbox.routes import router as inbox_router
 from backend.app.domains.schedule.routes import router as schedule_router
 
 
@@ -37,6 +38,7 @@ app = FastAPI(
 
 app.include_router(schedule_router)
 app.include_router(habits_router)
+app.include_router(inbox_router)
 
 
 @app.get("/health", tags=["health"])
