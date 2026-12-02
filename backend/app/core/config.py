@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     DIU_NOTICE_URL: str = "https://daffodilvarsity.edu.bd/department/swe/notice"
     DIU_ROUTINE_URL: str = "https://www.diuroutine.com/"
     WHATSAPP_WEBHOOK_SECRET: str | None = None
+    APPLICATION_EXPORTS_DIR: str = "data/applications"
+    PLAYWRIGHT_HEADLESS: bool = False
+    ALLOW_GMAIL_AUTO_SEND: bool = False
 
     @field_validator(
         "TELEGRAM_OWNER_CHAT_ID",
@@ -69,6 +72,14 @@ class Settings(BaseSettings):
     def tz(self) -> ZoneInfo:
         """Return the configured ZoneInfo timezone object."""
         return ZoneInfo(self.TIMEZONE)
+
+    @property
+    def resolved_application_exports_dir(self) -> Path:
+        """Return APPLICATION_EXPORTS_DIR anchored at REPO_ROOT when relative."""
+        path = Path(self.APPLICATION_EXPORTS_DIR)
+        if not path.is_absolute():
+            return (REPO_ROOT / path).resolve()
+        return path
 
 
 @lru_cache

@@ -8,9 +8,12 @@ import type {
   DiuRoutineSyncSummary,
   EventCategory,
   HabitsTodaySummary,
+  JobApplyRequest,
+  JobApplyResponse,
   JobListingRead,
   JobPipelineStatus,
   NextSkillRecommendation,
+  PdfExportResponse,
   RoutineTemplate,
   RoutineTemplateCreate,
   ScheduleBlock,
@@ -318,6 +321,22 @@ export async function updateJobStatus(
   return apiFetch<JobListingRead>(`/api/jobs/${jobId}/status`, {
     method: "POST",
     body: JSON.stringify({ status }),
+  });
+}
+
+export async function exportJobPdf(jobId: number): Promise<PdfExportResponse> {
+  return apiFetch<PdfExportResponse>(`/api/jobs/${jobId}/export-pdf`, {
+    method: "POST",
+  });
+}
+
+export async function applyToJob(
+  jobId: number,
+  payload?: JobApplyRequest
+): Promise<JobApplyResponse> {
+  return apiFetch<JobApplyResponse>(`/api/jobs/${jobId}/apply`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
   });
 }
 

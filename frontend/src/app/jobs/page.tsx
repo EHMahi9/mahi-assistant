@@ -584,10 +584,17 @@ export default function JobsAndProfilePage() {
       </div>
 
       <JobPacketDrawer
+        key={packetJob?.id ?? "none"}
         job={packetJob}
         packet={packetData}
         loading={packetLoading}
         error={packetError}
+        onJobUpdated={(updatedJob) => {
+          setPacketJob(updatedJob);
+          setJobs((prev) =>
+            prev.map((j) => (j.id === updatedJob.id ? updatedJob : j))
+          );
+        }}
         onClose={() => {
           setPacketJob(null);
           setPacketData(null);

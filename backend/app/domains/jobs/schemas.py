@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -147,3 +147,38 @@ class ApplicationPacketRead(BaseModel):
             missing_info_flags=json.loads(packet.missing_info_flags_json or "[]"),
             created_at=packet.created_at,
         )
+
+
+class PdfExportResponse(BaseModel):
+    """Metadata returned when an ApplicationPacket resume is exported to PDF."""
+
+    job_id: int
+    file_path: str
+    filename: str
+    size_bytes: int
+    exported_at: datetime
+
+
+class JobApplyRequest(BaseModel):
+    """Optional parameters for assisted job application execution."""
+
+    recipient_email: str | None = Field(default=None, max_length=320)
+    subject: str | None = Field(default=None, max_length=300)
+
+
+class JobApplyResponse(BaseModel):
+    """Outcome of the assisted job application runner."""
+
+    job_id: int
+    mode: Literal["web_form", "email"]
+    status: Literal["paused_for_review", "draft_ready", "applied"]
+    paused_for_review: bool
+    submitted: bool
+    pdf_path: str
+    filled_fields: dict[str, str]
+    attached_resume: bool
+    recipient_email: str | None = None
+    email_subject: str | None = None
+    email_body_preview: str | None = None
+    message: str
+    pipeline_status: JobPipelineStatus

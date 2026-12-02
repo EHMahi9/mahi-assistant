@@ -328,3 +328,35 @@ export interface ApplicationPacketRead {
   missing_info_flags: string[];
   created_at: string;
 }
+
+export interface PdfExportResponse {
+  job_id: number;
+  file_path: string;
+  filename: string;
+  size_bytes: number;
+  exported_at: string;
+}
+
+export interface JobApplyRequest {
+  recipient_email?: string | null;
+  subject?: string | null;
+}
+
+export type JobApplyMode = "web_form" | "email";
+export type JobApplyStatus = "paused_for_review" | "draft_ready" | "applied";
+
+export interface JobApplyResponse {
+  job_id: number;
+  mode: JobApplyMode;
+  status: JobApplyStatus;
+  paused_for_review: boolean;
+  submitted: boolean;
+  pdf_path: string;
+  filled_fields: Record<string, string>;
+  attached_resume: boolean;
+  recipient_email: string | null;
+  email_subject: string | null;
+  email_body_preview: string | null;
+  message: string;
+  pipeline_status: JobPipelineStatus;
+}

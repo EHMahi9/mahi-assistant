@@ -3,20 +3,43 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session
 
+from backend.app.connectors.application_runner import (
+    EmailDispatcher,
+    GmailApplicationDispatcher,
+    PlaywrightApplicationRunner,
+    PlaywrightRunner,
+)
 from backend.app.core.database import get_session
 from backend.app.domains.jobs import service
 from backend.app.domains.jobs.models import JobPipelineStatus
 from backend.app.domains.jobs.schemas import (
     ApplicationPacketRead,
+    JobApplyRequest,
+    JobApplyResponse,
     JobIngestRequest,
     JobListingRead,
     JobStatusUpdateRequest,
+    PdfExportResponse,
     UserProfileRead,
     UserProfileUpsert,
 )
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def get_playwright_runner() -> PlaywrightRunner:
+    """Provide the default Playwright-assisted form runner."""
+    return PlaywrightApplicationRunner()
+
+
+def get_email_dispatcher() -> EmailDispatcher:
+    """Provide the default Gmail application dispatcher."""
+    return GmailApplicationDispatcher()
+
+
+PlaywrightRunnerDep = Annotated[PlaywrightRunner, Depends(get_playwright_runner)]
+EmailDispatcherDep = Annotated[EmailDispatcher, Depends(get_email_dispatcher)]
 
 
 @router.put("/profile", response_model=UserProfileRead)
@@ -99,3 +122,59 @@ def update_status(
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return JobListingRead.from_model(job)
+
+
+@router.post("/{job_id}/export-pdf", response_model=PdfExportResponse)
+def export_pdf(job_id: int, session: SessionDep) -> PdfExportResponse:
+    """Export an existing ApplicationPacket's resume Markdown to an ATS-friendly PDF."""
+    try:
+        result = service.export_packet_pdf(session, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return PdfExportResponse(
+        job_id=result.job_id,
+        file_path=str(result.file_path),
+        filename=result.filename,
+        size_bytes=result.size_bytes,
+        exported_at=result.exported_at,
+    )
+
+
+@router.post("/{job_id}/apply", response_model=JobApplyResponse)
+async def apply_to_job(
+    job_id: int,
+    session: SessionDep,
+    playwright_runner: PlaywrightRunnerDep,
+    email_dispatcher: EmailDispatcherDep,
+    payload: JobApplyRequest | None = None,
+) -> JobApplyResponse:
+    """Run assisted web-form fill or email draft/send for a packet-ready job."""
+    try:
+        run_result, job = await service.apply_to_job(
+            session,
+            job_id,
+            recipient_email=payload.recipient_email if payload else None,
+            email_subject=payload.subject if payload else None,
+            playwright_runner=playwright_runner,
+            email_dispatcher=email_dispatcher,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return JobApplyResponse(
+        job_id=run_result.job_id,
+        mode=run_result.mode,
+        status=run_result.status,
+        paused_for_review=run_result.paused_for_review,
+        submitted=run_result.submitted,
+        pdf_path=run_result.pdf_path,
+        filled_fields=run_result.filled_fields,
+        attached_resume=run_result.attached_resume,
+        recipient_email=run_result.recipient_email,
+        email_subject=run_result.email_subject,
+        email_body_preview=run_result.email_body_preview,
+        message=run_result.message,
+        pipeline_status=JobPipelineStatus(job.pipeline_status),
+    )

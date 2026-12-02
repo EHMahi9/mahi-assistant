@@ -1,8 +1,15 @@
 import json
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from sqlmodel import Session, col, select
 
+from backend.app.connectors.application_runner import (
+    ApplicationRunResult,
+    EmailDispatcher,
+    PlaywrightRunner,
+    run_assisted_application,
+)
 from backend.app.connectors.telegram_bot import telegram_bot
 from backend.app.domains.inbox.models import UnifiedEvent
 from backend.app.domains.jobs.generator import (
@@ -17,6 +24,7 @@ from backend.app.domains.jobs.models import (
     UserProfile,
     utcnow,
 )
+from backend.app.domains.jobs.pdf_exporter import PdfExportResult, export_resume_markdown_to_pdf
 from backend.app.domains.jobs.schemas import JobIngestRequest, UserProfileUpsert
 from backend.app.domains.skills.models import SkillNode
 
@@ -227,3 +235,81 @@ def update_pipeline_status(
     session.commit()
     session.refresh(job)
     return job
+
+
+_APPLICABLE_STATUSES = {
+    JobPipelineStatus.PACKET_READY.value,
+    JobPipelineStatus.APPROVED.value,
+}
+
+
+def export_packet_pdf(
+    session: Session,
+    job_id: int,
+    *,
+    exports_dir: Path | None = None,
+) -> PdfExportResult:
+    """Export an existing ApplicationPacket's tailored_resume_md to an ATS-friendly PDF."""
+    packet = get_job_packet(session, job_id)
+    return export_resume_markdown_to_pdf(
+        job_id=job_id,
+        resume_md=packet.tailored_resume_md,
+        exports_dir=exports_dir,
+    )
+
+
+async def apply_to_job(
+    session: Session,
+    job_id: int,
+    *,
+    recipient_email: str | None = None,
+    email_subject: str | None = None,
+    exports_dir: Path | None = None,
+    playwright_runner: PlaywrightRunner | None = None,
+    email_dispatcher: EmailDispatcher | None = None,
+) -> tuple[ApplicationRunResult, JobListing]:
+    """Run assisted web-form fill or email draft/send for a packet-ready job."""
+    job = session.get(JobListing, job_id)
+    if job is None:
+        raise LookupError(f"JobListing {job_id} not found")
+
+    packet = session.exec(
+        select(ApplicationPacket).where(ApplicationPacket.job_listing_id == job_id)
+    ).first()
+    if packet is None:
+        raise LookupError(f"ApplicationPacket for JobListing {job_id} not found")
+
+    if job.pipeline_status not in _APPLICABLE_STATUSES:
+        raise ValueError(
+            f"JobListing {job_id} has status '{job.pipeline_status}' and cannot run assisted "
+            "application; status must be 'packet_ready' or 'approved'."
+        )
+
+    profile = session.exec(select(UserProfile)).first()
+    if profile is None:
+        raise ValueError("UserProfile must be configured before running assisted application.")
+
+    pdf_result = export_resume_markdown_to_pdf(
+        job_id=job_id,
+        resume_md=packet.tailored_resume_md,
+        exports_dir=exports_dir,
+    )
+
+    run_result = await run_assisted_application(
+        job=job,
+        profile=profile,
+        packet=packet,
+        resume_pdf_path=pdf_result.file_path,
+        recipient_email=recipient_email,
+        email_subject=email_subject,
+        playwright_runner=playwright_runner,
+        email_dispatcher=email_dispatcher,
+    )
+
+    if run_result.submitted:
+        job.pipeline_status = JobPipelineStatus.APPLIED.value
+        session.add(job)
+        session.commit()
+        session.refresh(job)
+
+    return run_result, job
