@@ -264,6 +264,90 @@ export interface NextSkillRecommendation {
   rationale: string;
 }
 
+export interface GitSyncRequest {
+  repo_paths?: string[];
+  max_commits?: number;
+}
+
+export interface GitUpdatedSkill {
+  skill_id: number;
+  skill_name: string;
+  commits_matched: number;
+  total_delta: number;
+  new_proficiency: number;
+}
+
+export interface GitSyncSummary {
+  scanned_repos: number;
+  commits_inspected: number;
+  matched_commits: number;
+  logs_created: number;
+  skipped_duplicates: number;
+  updated_skills: GitUpdatedSkill[];
+  errors: string[];
+}
+
+export interface SkillLeverageRecommendation {
+  skill_id: number | null;
+  skill_name: string;
+  jobs_unlocked_count: number;
+  current_progress: number;
+  estimated_hours: number;
+  suggested_window: string | null;
+  leverage_score: number;
+  suggested_start: string | null;
+  suggested_end: string | null;
+  rationale: string;
+}
+
+export interface ScheduleSkillBlockRequest {
+  skill_name: string;
+  duration_minutes?: number;
+  start_at?: string | null;
+}
+
+export interface PostMortemScheduleStats {
+  planned_blocks: number;
+  completed_blocks: number;
+  missed_blocks: number;
+  rescheduled_blocks: number;
+  pending_or_skipped_blocks: number;
+  completion_rate_pct: number;
+  total_adjustments: number;
+  total_shift_minutes: number;
+  most_shifted_hour_window: string | null;
+}
+
+export interface PostMortemHabitsStats {
+  food_logs_count: number;
+  meals_by_type: Record<string, number>;
+  activity_logs_count: number;
+  total_activity_minutes: number;
+  activity_minutes_by_type: Record<string, number>;
+  checkins_sent: number;
+  checkins_responded: number;
+  checkin_response_rate_pct: number;
+  heaviest_activity_day: string | null;
+}
+
+export interface PostMortemSkillsStats {
+  progress_logs_count: number;
+  total_progress_delta: number;
+  git_proof_commits: number;
+  active_skills_count: number;
+  top_progressed_skills: string[];
+}
+
+export interface WeeklyPostMortemRead {
+  lookback_days: number;
+  window_start_local: string;
+  window_end_local: string;
+  schedule: PostMortemScheduleStats;
+  habits: PostMortemHabitsStats;
+  skills: PostMortemSkillsStats;
+  recommendations: string[];
+}
+
 export type JobSourcePlatform = "linkedin" | "job_board" | "email" | "referral";
 
 export type JobPipelineStatus =

@@ -1,13 +1,18 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session
 
 from backend.app.core.database import get_session
+from backend.app.domains.schedule.schemas import ScheduleBlockRead
 from backend.app.domains.skills import service
 from backend.app.domains.skills.models import SkillDomain, SkillStatus
 from backend.app.domains.skills.schemas import (
+    GitSyncRequest,
+    GitSyncSummary,
     NextSkillRecommendation,
+    ScheduleSkillBlockRequest,
+    SkillLeverageRecommendation,
     SkillNodeCreate,
     SkillNodeRead,
     SkillProgressCreate,
@@ -61,3 +66,44 @@ def log_progress(
 def get_next_skill(session: SessionDep) -> NextSkillRecommendation | None:
     """Recommend the highest-impact next skill and 45-minute study topic."""
     return service.recommend_next_skill(session)
+
+
+@router.post("/sync-git", response_model=GitSyncSummary)
+def sync_git_skills(
+    session: SessionDep,
+    payload: GitSyncRequest | None = None,
+) -> GitSyncSummary:
+    """Scan local Git repositories and record idempotent proof-of-work skill logs."""
+    return service.sync_git_telemetry(
+        session,
+        repo_paths=payload.repo_paths if payload else None,
+        max_commits=payload.max_commits if payload else None,
+    )
+
+
+@router.get("/leverage", response_model=list[SkillLeverageRecommendation])
+def list_skill_leverage(
+    session: SessionDep,
+    limit: int = Query(default=10, ge=1, le=50),
+) -> list[SkillLeverageRecommendation]:
+    """Rank skill gaps by job-unlock leverage and pair with open study windows."""
+    return service.get_skill_leverage(session, limit=limit)
+
+
+@router.post(
+    "/leverage/schedule",
+    response_model=ScheduleBlockRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def schedule_skill_block(
+    payload: ScheduleSkillBlockRequest,
+    session: SessionDep,
+) -> ScheduleBlockRead:
+    """Schedule a flexible study block for a leveraged skill in an open window."""
+    block = service.schedule_skill_study_block(
+        session,
+        skill_name=payload.skill_name,
+        duration_minutes=payload.duration_minutes,
+        start_at=payload.start_at,
+    )
+    return ScheduleBlockRead.model_validate(block)

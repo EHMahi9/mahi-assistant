@@ -1,3 +1,5 @@
+from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from sqlmodel import Session, select
@@ -227,3 +229,94 @@ def get_today_summary(
         ).all()
     )
     return foods, activities, pending_checkins
+
+
+@dataclass(frozen=True)
+class HabitsWindowSummary:
+    """Cross-domain read summary of habits, food, and check-ins over a UTC window."""
+
+    food_logs_count: int
+    meals_by_type: dict[str, int]
+    activity_logs_count: int
+    total_activity_minutes: int
+    activity_minutes_by_type: dict[str, int]
+    checkins_sent: int
+    checkins_responded: int
+    checkin_response_rate_pct: float
+    heaviest_activity_day: str | None
+
+
+def get_habits_window_summary(
+    session: Session,
+    start_utc: datetime,
+    end_utc: datetime,
+) -> HabitsWindowSummary:
+    """Aggregate FoodLog, ActivityLog, and CheckInPrompt stats over [start_utc, end_utc)."""
+    settings = get_settings()
+    foods = list(
+        session.exec(
+            select(FoodLog).where(
+                FoodLog.eaten_at >= start_utc,
+                FoodLog.eaten_at < end_utc,
+            )
+        ).all()
+    )
+    activities = list(
+        session.exec(
+            select(ActivityLog).where(
+                ActivityLog.started_at >= start_utc,
+                ActivityLog.started_at < end_utc,
+            )
+        ).all()
+    )
+    checkins = list(
+        session.exec(
+            select(CheckInPrompt).where(
+                CheckInPrompt.asked_at >= start_utc,
+                CheckInPrompt.asked_at < end_utc,
+            )
+        ).all()
+    )
+
+    meals_counter: Counter[str] = Counter(f.meal_type for f in foods)
+
+    activity_minutes_counter: Counter[str] = Counter()
+    minutes_by_local_day: Counter[str] = Counter()
+    total_minutes = 0
+    for act in activities:
+        mins = act.duration_minutes
+        if mins is None and act.ended_at is not None:
+            delta_s = (_as_utc(act.ended_at) - _as_utc(act.started_at)).total_seconds()
+            mins = max(0, int(round(delta_s / 60)))
+        effective_mins = max(0, mins or 0)
+        total_minutes += effective_mins
+        activity_minutes_counter[act.activity_type] += effective_mins
+        local_day = _as_utc(act.started_at).astimezone(settings.tz).date().isoformat()
+        minutes_by_local_day[local_day] += effective_mins
+
+    heaviest_day: str | None = None
+    if minutes_by_local_day:
+        top_day, top_mins = max(
+            minutes_by_local_day.items(),
+            key=lambda kv: (kv[1], kv[0]),
+        )
+        if top_mins > 0:
+            heaviest_day = f"{top_day} ({top_mins}m)"
+        else:
+            heaviest_day = top_day
+
+    sent_count = len(checkins)
+    responded_count = sum(1 for c in checkins if c.responded_at is not None)
+    response_rate = round((responded_count / sent_count) * 100.0, 1) if sent_count else 0.0
+
+    return HabitsWindowSummary(
+        food_logs_count=len(foods),
+        meals_by_type=dict(sorted(meals_counter.items())),
+        activity_logs_count=len(activities),
+        total_activity_minutes=total_minutes,
+        activity_minutes_by_type=dict(sorted(activity_minutes_counter.items())),
+        checkins_sent=sent_count,
+        checkins_responded=responded_count,
+        checkin_response_rate_pct=response_rate,
+        heaviest_activity_day=heaviest_day,
+    )

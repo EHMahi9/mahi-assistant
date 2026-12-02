@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     ALLOW_GMAIL_AUTO_SEND: bool = False
     FIREWALL_STRICT_MODE: bool = True
     MCP_SERVER_NAME: str = "mahi-assistant"
+    GIT_SCAN_ROOTS: str = ""
+    GIT_SCAN_MAX_COMMITS: int = 100
+    POSTMORTEM_LOOKBACK_DAYS: int = 7
 
     @field_validator(
         "TELEGRAM_OWNER_CHAT_ID",
@@ -82,6 +85,24 @@ class Settings(BaseSettings):
         if not path.is_absolute():
             return (REPO_ROOT / path).resolve()
         return path
+
+    @property
+    def resolved_git_scan_roots(self) -> list[Path]:
+        """Parse comma-separated GIT_SCAN_ROOTS into resolved local Paths."""
+        if not self.GIT_SCAN_ROOTS.strip():
+            return []
+        roots: list[Path] = []
+        for raw_entry in self.GIT_SCAN_ROOTS.split(","):
+            cleaned = raw_entry.strip()
+            if not cleaned:
+                continue
+            candidate = Path(cleaned).expanduser()
+            if not candidate.is_absolute():
+                candidate = (REPO_ROOT / candidate).resolve()
+            else:
+                candidate = candidate.resolve()
+            roots.append(candidate)
+        return roots
 
 
 @lru_cache

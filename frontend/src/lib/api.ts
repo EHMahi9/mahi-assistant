@@ -7,6 +7,8 @@ import type {
   CheckInReplyResponse,
   DiuRoutineSyncSummary,
   EventCategory,
+  GitSyncRequest,
+  GitSyncSummary,
   HabitsTodaySummary,
   JobApplyRequest,
   JobApplyResponse,
@@ -17,7 +19,9 @@ import type {
   RoutineTemplate,
   RoutineTemplateCreate,
   ScheduleBlock,
+  ScheduleSkillBlockRequest,
   SkillDomain,
+  SkillLeverageRecommendation,
   SkillNodeCreate,
   SkillNodeRead,
   SkillProgressCreate,
@@ -27,6 +31,7 @@ import type {
   UnifiedEventRead,
   UserProfileRead,
   UserProfileUpsert,
+  WeeklyPostMortemRead,
 } from "./types";
 
 const API_BASE_URL = (
@@ -153,6 +158,13 @@ export async function syncDiuRoutine(): Promise<DiuRoutineSyncSummary> {
   });
 }
 
+export async function getWeeklyPostMortem(
+  days?: number
+): Promise<WeeklyPostMortemRead> {
+  const suffix = days !== undefined ? `?days=${encodeURIComponent(days)}` : "";
+  return apiFetch<WeeklyPostMortemRead>(`/api/schedule/postmortem${suffix}`);
+}
+
 // ---------- Habits ----------
 
 export async function getTodayHabits(): Promise<HabitsTodaySummary> {
@@ -269,6 +281,34 @@ export async function logSkillProgress(
       body: JSON.stringify(payload),
     }
   );
+}
+
+export async function syncGitSkills(
+  payload?: GitSyncRequest
+): Promise<GitSyncSummary> {
+  return apiFetch<GitSyncSummary>("/api/skills/sync-git", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export async function getSkillLeverage(
+  limit?: number
+): Promise<SkillLeverageRecommendation[]> {
+  const suffix =
+    limit !== undefined ? `?limit=${encodeURIComponent(limit)}` : "";
+  return apiFetch<SkillLeverageRecommendation[]>(
+    `/api/skills/leverage${suffix}`
+  );
+}
+
+export async function scheduleSkillBlock(
+  payload: ScheduleSkillBlockRequest
+): Promise<ScheduleBlock> {
+  return apiFetch<ScheduleBlock>("/api/skills/leverage/schedule", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 // ---------- Jobs ----------

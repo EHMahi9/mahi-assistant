@@ -150,3 +150,53 @@ class DiuRoutineSyncSummary(BaseModel):
     unchanged: int = 0
     notified: bool = False
     skipped_empty_fetch: bool = False
+
+
+class PostMortemScheduleStats(BaseModel):
+    """Schedule adherence and drift stats over the post-mortem window."""
+
+    planned_blocks: int
+    completed_blocks: int
+    missed_blocks: int
+    rescheduled_blocks: int
+    pending_or_skipped_blocks: int
+    completion_rate_pct: float
+    total_adjustments: int
+    total_shift_minutes: int
+    most_shifted_hour_window: str | None = None
+
+
+class PostMortemHabitsStats(BaseModel):
+    """Food, activity, and check-in stats over the post-mortem window."""
+
+    food_logs_count: int
+    meals_by_type: dict[str, int]
+    activity_logs_count: int
+    total_activity_minutes: int
+    activity_minutes_by_type: dict[str, int]
+    checkins_sent: int
+    checkins_responded: int
+    checkin_response_rate_pct: float
+    heaviest_activity_day: str | None = None
+
+
+class PostMortemSkillsStats(BaseModel):
+    """Skill progression and Git proof-of-work stats over the post-mortem window."""
+
+    progress_logs_count: int
+    total_progress_delta: int
+    git_proof_commits: int
+    active_skills_count: int
+    top_progressed_skills: list[str]
+
+
+class WeeklyPostMortemRead(BaseModel):
+    """Cross-domain weekly engineering post-mortem report in Asia/Dhaka."""
+
+    lookback_days: int
+    window_start_local: date
+    window_end_local: date
+    schedule: PostMortemScheduleStats
+    habits: PostMortemHabitsStats
+    skills: PostMortemSkillsStats
+    recommendations: list[str]

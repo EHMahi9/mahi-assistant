@@ -253,3 +253,176 @@ def shift_block(
     for adj in adjustments:
         session.refresh(adj)
     return target, adjustments
+
+
+def _merge_intervals(
+    intervals: list[tuple[datetime, datetime]],
+) -> list[tuple[datetime, datetime]]:
+    """Merge overlapping or adjacent [start, end) intervals."""
+    if not intervals:
+        return []
+    sorted_intervals = sorted(intervals, key=lambda pair: (pair[0], pair[1]))
+    merged: list[tuple[datetime, datetime]] = [sorted_intervals[0]]
+    for start, end in sorted_intervals[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _format_window_label(
+    gap_start_local: datetime,
+    gap_end_local: datetime,
+    today_local: date,
+) -> str:
+    """Format an open window in Asia/Dhaka for human-readable display."""
+    day_prefix = (
+        "Today" if gap_start_local.date() == today_local else gap_start_local.strftime("%a")
+    )
+    minutes = int((gap_end_local - gap_start_local).total_seconds() // 60)
+    return (
+        f"{day_prefix} {gap_start_local.strftime('%H:%M')}–"
+        f"{gap_end_local.strftime('%H:%M')} BDT ({minutes}m open)"
+    )
+
+
+def find_open_study_windows(
+    session: Session,
+    *,
+    start_date: date | None = None,
+    days_ahead: int = 3,
+    min_duration_minutes: int = 45,
+) -> list[tuple[datetime, datetime, str]]:
+    """Find contiguous free windows (>= min_duration_minutes) in schedules/templates."""
+    settings = get_settings()
+    now_local = datetime.now(settings.tz)
+    base_day = start_date or now_local.date()
+    today_local = now_local.date()
+    min_delta = timedelta(minutes=max(15, min_duration_minutes))
+
+    windows: list[tuple[datetime, datetime, str]] = []
+    for offset in range(max(1, days_ahead)):
+        day = base_day + timedelta(days=offset)
+        day_start_local = datetime.combine(day, time(8, 0), tzinfo=settings.tz)
+        day_end_local = datetime.combine(day, time(23, 0), tzinfo=settings.tz)
+
+        if start_date is None and day == today_local:
+            # Round current local time up to next 15-minute boundary when scanning from now
+            minute_rem = now_local.minute % 15
+            rounded_now = now_local.replace(second=0, microsecond=0)
+            if minute_rem != 0:
+                rounded_now += timedelta(minutes=15 - minute_rem)
+            if rounded_now > day_start_local:
+                day_start_local = rounded_now
+
+        if day_start_local + min_delta > day_end_local:
+            continue
+
+        blocks = get_day_blocks(session, day)
+        busy_utc: list[tuple[datetime, datetime]] = []
+        if blocks:
+            for block in blocks:
+                if block.status in {BlockStatus.SKIPPED.value, BlockStatus.MISSED.value}:
+                    continue
+                busy_utc.append((_as_utc(block.scheduled_start), _as_utc(block.scheduled_end)))
+        else:
+            templates = session.exec(
+                select(RoutineTemplate).where(
+                    RoutineTemplate.is_active == True,  # noqa: E712
+                    RoutineTemplate.day_of_week == day.weekday(),
+                )
+            ).all()
+            for tmpl in templates:
+                t_start = datetime.combine(day, _parse_hhmm(tmpl.start_time), tzinfo=settings.tz)
+                t_end = datetime.combine(day, _parse_hhmm(tmpl.end_time), tzinfo=settings.tz)
+                busy_utc.append((t_start.astimezone(UTC), t_end.astimezone(UTC)))
+
+        window_start_utc = day_start_local.astimezone(UTC)
+        window_end_utc = day_end_local.astimezone(UTC)
+        clamped_busy = [
+            (max(window_start_utc, s), min(window_end_utc, e))
+            for s, e in busy_utc
+            if e > window_start_utc and s < window_end_utc
+        ]
+        merged_busy = _merge_intervals(clamped_busy)
+
+        cursor = window_start_utc
+        for b_start, b_end in merged_busy:
+            if b_start - cursor >= min_delta:
+                label = _format_window_label(
+                    cursor.astimezone(settings.tz),
+                    b_start.astimezone(settings.tz),
+                    today_local,
+                )
+                windows.append((cursor, b_start, label))
+            if b_end > cursor:
+                cursor = b_end
+
+        if window_end_utc - cursor >= min_delta:
+            label = _format_window_label(
+                cursor.astimezone(settings.tz),
+                window_end_utc.astimezone(settings.tz),
+                today_local,
+            )
+            windows.append((cursor, window_end_utc, label))
+
+    return windows
+
+
+def schedule_flexible_study_block(
+    session: Session,
+    *,
+    skill_name: str,
+    duration_minutes: int = 45,
+    start_at: datetime | None = None,
+) -> ScheduleBlock:
+    """Create a flexible study ScheduleBlock in the requested or earliest open window."""
+    settings = get_settings()
+    duration = timedelta(minutes=max(15, min(240, duration_minutes)))
+
+    if start_at is not None:
+        desired_start_utc = _local_to_utc(start_at)
+        local_day = desired_start_utc.astimezone(settings.tz).date()
+        day_blocks = get_day_blocks(session, local_day)
+        occupied = [
+            (_as_utc(b.scheduled_start), _as_utc(b.scheduled_end))
+            for b in day_blocks
+            if b.status not in {BlockStatus.SKIPPED.value, BlockStatus.MISSED.value}
+        ]
+        start_utc, end_utc = _resolve_non_overlapping_slot(
+            desired_start_utc, duration, occupied
+        )
+    else:
+        open_windows = find_open_study_windows(
+            session,
+            days_ahead=3,
+            min_duration_minutes=duration_minutes,
+        )
+        if open_windows:
+            start_utc = open_windows[0][0]
+            end_utc = start_utc + duration
+        else:
+            tomorrow_morning = datetime.combine(
+                _local_today() + timedelta(days=1),
+                time(9, 0),
+                tzinfo=settings.tz,
+            )
+            start_utc = tomorrow_morning.astimezone(UTC)
+            end_utc = start_utc + duration
+
+    block = ScheduleBlock(
+        routine_template_id=None,
+        title=f"Skill Study: {skill_name.strip()}",
+        category="study",
+        scheduled_start=start_utc,
+        scheduled_end=end_utc,
+        status=BlockStatus.PENDING.value,
+        priority=4,
+        flexible=True,
+    )
+    session.add(block)
+    session.commit()
+    session.refresh(block)
+    return block

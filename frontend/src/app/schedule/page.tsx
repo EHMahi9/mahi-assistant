@@ -2,9 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
+  BarChart3,
   CalendarClock,
   CheckCircle2,
   Clock,
+  GitBranch,
   MoveRight,
   Plus,
   RefreshCw,
@@ -17,16 +20,25 @@ import {
   createTemplate,
   getTemplates,
   getTodaySchedule,
+  getWeeklyPostMortem,
   materializeToday,
   missBlock,
   syncDiuRoutine,
 } from "@/lib/api";
 import { DAY_NAMES, formatDhakaTime, formatLabel } from "@/lib/format";
-import type { RoutineTemplate, ScheduleBlock } from "@/lib/types";
+import type {
+  RoutineTemplate,
+  ScheduleBlock,
+  WeeklyPostMortemRead,
+} from "@/lib/types";
 
 export default function SchedulePage() {
   const [blocks, setBlocks] = useState<ScheduleBlock[]>([]);
   const [templates, setTemplates] = useState<RoutineTemplate[]>([]);
+  const [postMortem, setPostMortem] = useState<WeeklyPostMortemRead | null>(
+    null
+  );
+  const [lookbackDays, setLookbackDays] = useState<number>(7);
   const [loading, setLoading] = useState(true);
   const [shiftTarget, setShiftTarget] = useState<ScheduleBlock | null>(null);
   const [message, setMessage] = useState<{
@@ -49,12 +61,14 @@ export default function SchedulePage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [todayBlocks, allTemplates] = await Promise.all([
+      const [todayBlocks, allTemplates, pm] = await Promise.all([
         getTodaySchedule(),
         getTemplates(),
+        getWeeklyPostMortem(lookbackDays),
       ]);
       setBlocks(todayBlocks);
       setTemplates(allTemplates);
+      setPostMortem(pm);
     } catch (err) {
       setMessage({
         type: "error",
@@ -64,19 +78,21 @@ export default function SchedulePage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [lookbackDays]);
 
   useEffect(() => {
     let active = true;
     const run = async () => {
       try {
-        const [todayBlocks, allTemplates] = await Promise.all([
+        const [todayBlocks, allTemplates, pm] = await Promise.all([
           getTodaySchedule(),
           getTemplates(),
+          getWeeklyPostMortem(lookbackDays),
         ]);
         if (active) {
           setBlocks(todayBlocks);
           setTemplates(allTemplates);
+          setPostMortem(pm);
         }
       } catch (err) {
         if (active) {
@@ -96,7 +112,7 @@ export default function SchedulePage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [lookbackDays]);
 
   const handleMaterialize = async () => {
     try {
@@ -497,8 +513,189 @@ export default function SchedulePage() {
       <PlanShiftDrawer
         block={shiftTarget}
         onClose={() => setShiftTarget(null)}
-        onShifted={() => void getTodaySchedule().then(setBlocks)}
+        onShifted={() => void loadData()}
       />
+
+      {postMortem && (
+        <section className="space-y-4 rounded-2xl border border-slate-800 bg-[#0A0A2A]/75 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+                <BarChart3 className="h-4 w-4 text-cyan-400" />
+                Weekly Engineering Post-Mortem
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {postMortem.window_start_local} → {postMortem.window_end_local}{" "}
+                (Asia/Dhaka • {postMortem.lookback_days}d window)
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 font-mono text-xs">
+              {[7, 14, 30].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setLookbackDays(d)}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    lookbackDays === d
+                      ? "border border-cyan-500/50 bg-cyan-500/20 text-cyan-200"
+                      : "border border-slate-700 bg-[#141B2D] text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {/* Schedule Adherence */}
+            <div className="rounded-xl border border-slate-800 bg-[#141B2D] p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-cyan-300">
+                <span className="flex items-center gap-1.5">
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  Schedule Adherence
+                </span>
+                <span className="font-mono">
+                  {postMortem.schedule.completion_rate_pct}%
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Planned</div>
+                  <div className="text-sm font-semibold text-white">
+                    {postMortem.schedule.planned_blocks}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Completed</div>
+                  <div className="text-sm font-semibold text-emerald-300">
+                    {postMortem.schedule.completed_blocks}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Missed</div>
+                  <div className="text-sm font-semibold text-rose-300">
+                    {postMortem.schedule.missed_blocks}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Shifted</div>
+                  <div className="text-sm font-semibold text-amber-300">
+                    {postMortem.schedule.total_adjustments} (
+                    {postMortem.schedule.total_shift_minutes}m)
+                  </div>
+                </div>
+              </div>
+              {postMortem.schedule.most_shifted_hour_window && (
+                <div className="mt-2.5 text-[11px] text-slate-400">
+                  Peak drift window:{" "}
+                  <span className="font-mono text-amber-300">
+                    {postMortem.schedule.most_shifted_hour_window}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Habits & Fuel */}
+            <div className="rounded-xl border border-slate-800 bg-[#141B2D] p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-teal-300">
+                <span className="flex items-center gap-1.5">
+                  <Activity className="h-3.5 w-3.5" />
+                  Habits & Fuel
+                </span>
+                <span className="font-mono">
+                  {postMortem.habits.total_activity_minutes}m logged
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Meals</div>
+                  <div className="text-sm font-semibold text-cyan-300">
+                    {postMortem.habits.food_logs_count}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Activities</div>
+                  <div className="text-sm font-semibold text-teal-300">
+                    {postMortem.habits.activity_logs_count}
+                  </div>
+                </div>
+                <div className="col-span-2 rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Check-In Reply Rate</div>
+                  <div className="text-sm font-semibold text-white">
+                    {postMortem.habits.checkins_responded}/
+                    {postMortem.habits.checkins_sent} (
+                    {postMortem.habits.checkin_response_rate_pct}%)
+                  </div>
+                </div>
+              </div>
+              {postMortem.habits.heaviest_activity_day && (
+                <div className="mt-2.5 text-[11px] text-slate-400">
+                  Heaviest day:{" "}
+                  <span className="font-mono text-teal-300">
+                    {postMortem.habits.heaviest_activity_day}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Skill Velocity & Git Proof */}
+            <div className="rounded-xl border border-slate-800 bg-[#141B2D] p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-cyan-300">
+                <span className="flex items-center gap-1.5">
+                  <GitBranch className="h-3.5 w-3.5" />
+                  Skill Velocity & Proof
+                </span>
+                <span className="font-mono text-teal-300">
+                  +{postMortem.skills.total_progress_delta}%
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Progress Logs</div>
+                  <div className="text-sm font-semibold text-white">
+                    {postMortem.skills.progress_logs_count}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#0A0A2A] p-2">
+                  <div className="text-slate-400">Git Commits</div>
+                  <div className="text-sm font-semibold text-teal-300">
+                    {postMortem.skills.git_proof_commits}
+                  </div>
+                </div>
+              </div>
+              {postMortem.skills.top_progressed_skills.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1">
+                  {postMortem.skills.top_progressed_skills.map((skill) => (
+                    <span
+                      key={skill}
+                      className="rounded bg-[#0A0A2A] px-2 py-0.5 font-mono text-[10px] text-cyan-200"
+                    >
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {postMortem.recommendations.length > 0 && (
+            <div className="rounded-xl border border-cyan-500/25 bg-[#141B2D]/80 p-3.5">
+              <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-400">
+                Actionable Insights
+              </div>
+              <ul className="mt-2 space-y-1.5 text-xs text-slate-200">
+                {postMortem.recommendations.map((rec, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-teal-400" />
+                    <span>{rec}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

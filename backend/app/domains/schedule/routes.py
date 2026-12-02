@@ -5,7 +5,7 @@ from sqlmodel import Session
 
 from backend.app.connectors.diuroutine import sync_diu_routine
 from backend.app.core.database import get_session
-from backend.app.domains.schedule import service
+from backend.app.domains.schedule import postmortem, service
 from backend.app.domains.schedule.models import BlockStatus
 from backend.app.domains.schedule.schemas import (
     BlockShiftRequest,
@@ -17,6 +17,7 @@ from backend.app.domains.schedule.schemas import (
     RoutineTemplateRead,
     ScheduleAdjustmentRead,
     ScheduleBlockRead,
+    WeeklyPostMortemRead,
 )
 
 router = APIRouter(prefix="/api/schedule", tags=["schedule"])
@@ -137,3 +138,12 @@ async def sync_diu_schedule(session: SessionDep) -> DiuRoutineSyncSummary:
         notified=result.notified,
         skipped_empty_fetch=result.skipped_empty_fetch,
     )
+
+
+@router.get("/postmortem", response_model=WeeklyPostMortemRead)
+def get_schedule_postmortem(
+    session: SessionDep,
+    days: int | None = None,
+) -> WeeklyPostMortemRead:
+    """Compute cross-domain weekly engineering post-mortem in Asia/Dhaka (clamped 1..90 days)."""
+    return postmortem.compute_weekly_postmortem(session, days=days)

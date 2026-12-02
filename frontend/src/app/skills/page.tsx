@@ -1,20 +1,33 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plus, RefreshCw, Sparkles, TrendingUp } from "lucide-react";
+import {
+  CalendarPlus,
+  GitBranch,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Target,
+  TrendingUp,
+} from "lucide-react";
 import {
   ApiError,
   createSkillNode,
   getNextSkill,
+  getSkillLeverage,
   getSkills,
   logSkillProgress,
+  scheduleSkillBlock,
+  syncGitSkills,
 } from "@/lib/api";
 import { formatDhakaDateTime, formatLabel } from "@/lib/format";
 import {
   SKILL_DOMAINS,
   SKILL_STATUSES,
+  type GitSyncSummary,
   type NextSkillRecommendation,
   type SkillDomain,
+  type SkillLeverageRecommendation,
   type SkillNodeRead,
   type SkillStatus,
 } from "@/lib/types";
@@ -24,6 +37,10 @@ export default function SkillsPage() {
   const [nextSkill, setNextSkill] = useState<NextSkillRecommendation | null>(
     null
   );
+  const [leverage, setLeverage] = useState<SkillLeverageRecommendation[]>([]);
+  const [gitSummary, setGitSummary] = useState<GitSyncSummary | null>(null);
+  const [syncingGit, setSyncingGit] = useState(false);
+  const [schedulingSkill, setSchedulingSkill] = useState<string | null>(null);
   const [domainFilter, setDomainFilter] = useState<SkillDomain | "all">("all");
   const [statusFilter, setStatusFilter] = useState<SkillStatus | "all">("all");
   const [loading, setLoading] = useState(true);
@@ -47,15 +64,17 @@ export default function SkillsPage() {
 
   const loadSkills = useCallback(async () => {
     try {
-      const [nodeList, rec] = await Promise.all([
+      const [nodeList, rec, lev] = await Promise.all([
         getSkills({
           domain: domainFilter === "all" ? undefined : domainFilter,
           skill_status: statusFilter === "all" ? undefined : statusFilter,
         }),
         getNextSkill(),
+        getSkillLeverage(6),
       ]);
       setNodes(nodeList);
       setNextSkill(rec);
+      setLeverage(lev);
     } catch (err) {
       setBanner({
         type: "error",
@@ -70,16 +89,18 @@ export default function SkillsPage() {
     let active = true;
     const run = async () => {
       try {
-        const [nodeList, rec] = await Promise.all([
+        const [nodeList, rec, lev] = await Promise.all([
           getSkills({
             domain: domainFilter === "all" ? undefined : domainFilter,
             skill_status: statusFilter === "all" ? undefined : statusFilter,
           }),
           getNextSkill(),
+          getSkillLeverage(6),
         ]);
         if (active) {
           setNodes(nodeList);
           setNextSkill(rec);
+          setLeverage(lev);
         }
       } catch (err) {
         if (active) {
@@ -147,8 +168,12 @@ export default function SkillsPage() {
         type: "info",
         text: `Logged +${res.log.progress_delta}% on "${res.node.name}".`,
       });
-      const rec = await getNextSkill();
+      const [rec, lev] = await Promise.all([
+        getNextSkill(),
+        getSkillLeverage(6),
+      ]);
       setNextSkill(rec);
+      setLeverage(lev);
     } catch (err) {
       setBanner({
         type: "error",
@@ -156,6 +181,55 @@ export default function SkillsPage() {
       });
     } finally {
       setLogging(false);
+    }
+  };
+
+  const handleSyncGit = async () => {
+    setSyncingGit(true);
+    setBanner(null);
+    try {
+      const summary = await syncGitSkills();
+      setGitSummary(summary);
+      await loadSkills();
+      setBanner({
+        type: summary.errors.length > 0 && summary.scanned_repos === 0 ? "error" : "info",
+        text: `Git telemetry synced: ${summary.scanned_repos} repo(s), ${summary.commits_inspected} commit(s) inspected, ${summary.logs_created} log(s) recorded (${summary.skipped_duplicates} duplicate(s) skipped).`,
+      });
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text:
+          err instanceof ApiError ? err.detail : "Failed to sync Git telemetry.",
+      });
+    } finally {
+      setSyncingGit(false);
+    }
+  };
+
+  const handleScheduleStudyBlock = async (item: SkillLeverageRecommendation) => {
+    setSchedulingSkill(item.skill_name);
+    setBanner(null);
+    try {
+      const created = await scheduleSkillBlock({
+        skill_name: item.skill_name,
+        duration_minutes: 45,
+        start_at: item.suggested_start,
+      });
+      await loadSkills();
+      setBanner({
+        type: "info",
+        text: `Scheduled "${created.title}" at ${formatDhakaDateTime(created.scheduled_start)}.`,
+      });
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text:
+          err instanceof ApiError
+            ? err.detail
+            : "Failed to schedule study block.",
+      });
+    } finally {
+      setSchedulingSkill(null);
     }
   };
 
@@ -173,20 +247,72 @@ export default function SkillsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            void loadSkills();
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-cyan-500/40"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-cyan-400 ${loading ? "animate-spin" : ""}`}
-          />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSyncGit()}
+            disabled={syncingGit}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-500/10 px-3.5 py-2 text-xs font-medium text-teal-300 transition hover:bg-teal-500/20 disabled:opacity-50"
+          >
+            <GitBranch
+              className={`h-3.5 w-3.5 ${syncingGit ? "animate-pulse" : ""}`}
+            />
+            {syncingGit ? "Scanning Git..." : "Sync Git Telemetry"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void loadSkills();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-cyan-500/40"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-cyan-400 ${loading ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {gitSummary && (
+        <div className="rounded-2xl border border-teal-500/30 bg-[#0A0A2A]/80 p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-teal-300">
+              <GitBranch className="h-4 w-4" />
+              Git Proof-of-Work Summary
+            </div>
+            <div className="flex flex-wrap gap-2 font-mono text-[11px] text-slate-300">
+              <span>Repos: {gitSummary.scanned_repos}</span>
+              <span>• Commits: {gitSummary.commits_inspected}</span>
+              <span>• Matched: {gitSummary.matched_commits}</span>
+              <span>• New Logs: {gitSummary.logs_created}</span>
+              <span>• Skipped: {gitSummary.skipped_duplicates}</span>
+            </div>
+          </div>
+          {gitSummary.updated_skills.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {gitSummary.updated_skills.map((u) => (
+                <span
+                  key={u.skill_id}
+                  className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 py-1 font-mono text-[11px] text-teal-200"
+                >
+                  {u.skill_name}: +{u.total_delta}% ({u.commits_matched} commit
+                  {u.commits_matched === 1 ? "" : "s"}) → {u.new_proficiency}%
+                </span>
+              ))}
+            </div>
+          )}
+          {gitSummary.errors.length > 0 && (
+            <ul className="mt-2 list-disc pl-4 text-[11px] text-amber-300">
+              {gitSummary.errors.map((err, idx) => (
+                <li key={idx}>{err}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {banner && (
         <div
@@ -221,6 +347,73 @@ export default function SkillsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {leverage.length > 0 && (
+        <section className="rounded-2xl border border-slate-800 bg-[#0A0A2A]/70 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Target className="h-4 w-4 text-cyan-400" />
+              Skill-Leverage & Opportunity Cost
+            </h2>
+            <span className="text-[11px] text-slate-400">
+              Ranked by open job unlocks per estimated study hour
+            </span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {leverage.map((item) => (
+              <div
+                key={item.skill_name}
+                className="flex flex-col justify-between rounded-xl border border-slate-700/80 bg-[#141B2D] p-4"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-white">
+                      {item.skill_name}
+                    </h3>
+                    <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                      ROI {item.leverage_score.toFixed(1)}
+                    </span>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                    <span className="rounded bg-[#0A0A2A] px-2 py-0.5 text-teal-300">
+                      Unlocks {item.jobs_unlocked_count} job(s)
+                    </span>
+                    <span className="rounded bg-[#0A0A2A] px-2 py-0.5 text-slate-300">
+                      {item.current_progress}% done
+                    </span>
+                    <span className="rounded bg-[#0A0A2A] px-2 py-0.5 text-amber-300">
+                      ~{item.estimated_hours}h left
+                    </span>
+                  </div>
+
+                  <p className="mt-2 text-[11px] text-slate-400">
+                    {item.rationale}
+                  </p>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-800 pt-2.5">
+                  <span className="truncate font-mono text-[10px] text-cyan-300">
+                    {item.suggested_window ?? "No open window found"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={schedulingSkill === item.skill_name}
+                    onClick={() => void handleScheduleStudyBlock(item)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-teal-500/40 bg-teal-500/15 px-2.5 py-1 text-[11px] font-medium text-teal-200 transition hover:bg-teal-500/25 disabled:opacity-50"
+                  >
+                    <CalendarPlus className="h-3 w-3" />
+                    {schedulingSkill === item.skill_name
+                      ? "Booking..."
+                      : "Schedule 45m"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
