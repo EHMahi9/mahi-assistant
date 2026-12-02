@@ -86,6 +86,7 @@ def client(
 ) -> Generator[TestClient, None, None]:
     """Provide a TestClient with isolated DB, disabled scheduler, and mocked parser."""
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("OWNER_API_TOKEN", "test-owner-token")
     get_settings.cache_clear()
 
     def _override_get_session() -> Generator[Session, None, None]:
@@ -95,7 +96,7 @@ def client(
     app.dependency_overrides[get_session] = _override_get_session
     app.dependency_overrides[get_checkin_parser] = FakeCheckInParser
     try:
-        with TestClient(app) as test_client:
+        with TestClient(app, headers={"Authorization": "Bearer test-owner-token"}) as test_client:
             yield test_client
     finally:
         app.dependency_overrides.clear()

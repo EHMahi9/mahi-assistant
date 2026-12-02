@@ -12,6 +12,7 @@ from backend.app.connectors.diu_notices import (
     sync_diu_notices,
 )
 from backend.app.connectors.diuroutine import DiuRoutineSyncResult, sync_diu_routine
+from backend.app.core.config import get_settings
 from backend.app.core.database import get_session
 from backend.app.domains.inbox.models import (
     ConnectedAccount,
@@ -121,8 +122,12 @@ def db_session(tmp_path: Path) -> Generator[Session, None, None]:
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     """Provide a FastAPI TestClient backed by an isolated temporary SQLite database."""
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("OWNER_API_TOKEN", "test-owner-token")
+    get_settings.cache_clear()
+
     db_path = tmp_path / "test_diu_api.db"
     test_engine = create_engine(
         f"sqlite:///{db_path}",
@@ -136,11 +141,12 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
 
     app.dependency_overrides[get_session] = _override_get_session
     try:
-        with TestClient(app) as test_client:
+        with TestClient(app, headers={"Authorization": "Bearer test-owner-token"}) as test_client:
             yield test_client
     finally:
         app.dependency_overrides.clear()
         test_engine.dispose()
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio

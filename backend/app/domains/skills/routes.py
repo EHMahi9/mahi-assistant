@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session
 
+from backend.app.core.auth import require_owner_auth
 from backend.app.core.database import get_session
 from backend.app.domains.schedule.schemas import ScheduleBlockRead
 from backend.app.domains.skills import service
@@ -20,7 +21,11 @@ from backend.app.domains.skills.schemas import (
     SkillProgressResponse,
 )
 
-router = APIRouter(prefix="/api/skills", tags=["skills"])
+router = APIRouter(
+    prefix="/api/skills",
+    tags=["skills"],
+    dependencies=[Depends(require_owner_auth)],
+)
 SessionDep = Annotated[Session, Depends(get_session)]
 
 

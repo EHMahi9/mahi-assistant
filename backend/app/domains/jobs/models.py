@@ -84,3 +84,22 @@ class ApplicationPacket(SQLModel, table=True):
     screening_answers_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
     missing_info_flags_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class JobActionApproval(SQLModel, table=True):
+    """Single-use server-issued approval bound to a specific job, packet, and action."""
+
+    __tablename__ = "job_action_approvals"
+    __table_args__ = (
+        Index("ix_job_action_approvals_job_action", "job_listing_id", "action"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_listing_id: int = Field(foreign_key="job_listings.id", index=True)
+    application_packet_id: int = Field(foreign_key="application_packets.id", index=True)
+    action: str = Field(default="apply", max_length=50)
+    token_hash: str = Field(max_length=128, unique=True, index=True)
+    issued_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime
+    used_at: datetime | None = Field(default=None)
+    revoked: bool = Field(default=False)

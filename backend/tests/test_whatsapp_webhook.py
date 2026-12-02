@@ -52,8 +52,9 @@ def test_whatsapp_group_and_dm_ingest_triage_and_dedup(
 ) -> None:
     """Valid group & DM payloads ingest, triage, deduplicate, and avoid cross-chat collisions."""
     client, session = client_and_session
-    monkeypatch.setenv("WHATSAPP_WEBHOOK_SECRET", "")
+    monkeypatch.setenv("WHATSAPP_WEBHOOK_SECRET", "test-wa-secret")
     get_settings.cache_clear()
+    webhook_headers = {"X-Webhook-Secret": "test-wa-secret"}
 
     async def fake_send_message(_text: str) -> None:
         return None
@@ -74,7 +75,9 @@ def test_whatsapp_group_and_dm_ingest_triage_and_dedup(
             "text": "Reminder: SE311 quiz tomorrow at 9:00 AM in AB4-502.",
             "timestamp": 1733180400,
         }
-        resp1 = client.post("/api/inbox/webhooks/whatsapp", json=group_payload)
+        resp1 = client.post(
+            "/api/inbox/webhooks/whatsapp", json=group_payload, headers=webhook_headers
+        )
         assert resp1.status_code == 200
         body1 = resp1.json()
         assert body1["ignored"] is False
@@ -84,7 +87,9 @@ def test_whatsapp_group_and_dm_ingest_triage_and_dedup(
         assert body1["event"]["subject_or_chat"] == "DIU SWE 43-K"
 
         # Retry of the exact same chatId + messageId deduplicates
-        resp_dup = client.post("/api/inbox/webhooks/whatsapp", json=group_payload)
+        resp_dup = client.post(
+            "/api/inbox/webhooks/whatsapp", json=group_payload, headers=webhook_headers
+        )
         assert resp_dup.status_code == 200
         assert resp_dup.json()["event"]["id"] == body1["event"]["id"]
 
@@ -98,7 +103,9 @@ def test_whatsapp_group_and_dm_ingest_triage_and_dedup(
             "text": "Are you free for a backend internship interview tomorrow?",
             "timestamp": 1733180500000,
         }
-        resp2 = client.post("/api/inbox/webhooks/whatsapp", json=dm_payload)
+        resp2 = client.post(
+            "/api/inbox/webhooks/whatsapp", json=dm_payload, headers=webhook_headers
+        )
         assert resp2.status_code == 200
         body2 = resp2.json()
         assert body2["ignored"] is False
@@ -161,13 +168,14 @@ def test_whatsapp_empty_or_media_payload_ignored(
 ) -> None:
     """Empty or media-only payloads return 200 with ignored=True and insert no DB rows."""
     client, session = client_and_session
-    monkeypatch.setenv("WHATSAPP_WEBHOOK_SECRET", "")
+    monkeypatch.setenv("WHATSAPP_WEBHOOK_SECRET", "test-wa-secret")
     get_settings.cache_clear()
 
     try:
         for empty_text in ("", "   ", None):
             resp = client.post(
                 "/api/inbox/webhooks/whatsapp",
+                headers={"X-Webhook-Secret": "test-wa-secret"},
                 json={
                     "messageId": f"MEDIA-{empty_text}",
                     "chatId": "1203630001@g.us",

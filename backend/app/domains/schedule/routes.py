@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session
 
 from backend.app.connectors.diuroutine import sync_diu_routine
+from backend.app.core.auth import require_owner_auth
 from backend.app.core.database import get_session
 from backend.app.domains.schedule import postmortem, service
 from backend.app.domains.schedule.models import BlockStatus
@@ -27,7 +28,11 @@ from backend.app.domains.schedule.window_guardian import (
     evaluate_window_state,
 )
 
-router = APIRouter(prefix="/api/schedule", tags=["schedule"])
+router = APIRouter(
+    prefix="/api/schedule",
+    tags=["schedule"],
+    dependencies=[Depends(require_owner_auth)],
+)
 SessionDep = Annotated[Session, Depends(get_session)]
 
 

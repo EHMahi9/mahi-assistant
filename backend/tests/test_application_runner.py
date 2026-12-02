@@ -150,6 +150,7 @@ def client(
     """Provide a FastAPI TestClient wired to isolated DB, temp exports dir, and fake runners."""
     exports_dir = tmp_path / "exports"
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("OWNER_API_TOKEN", "test-owner-token")
     monkeypatch.setenv("APPLICATION_EXPORTS_DIR", str(exports_dir))
     monkeypatch.setenv("ALLOW_GMAIL_AUTO_SEND", "false")
     get_settings.cache_clear()
@@ -162,7 +163,7 @@ def client(
     app.dependency_overrides[get_session] = _override_session
     app.dependency_overrides[get_playwright_runner] = lambda: fake_playwright
     app.dependency_overrides[get_email_dispatcher] = lambda: fake_email
-    with TestClient(app) as test_client:
+    with TestClient(app, headers={"Authorization": "Bearer test-owner-token"}) as test_client:
         yield test_client
     app.dependency_overrides.clear()
     get_settings.cache_clear()
@@ -294,9 +295,11 @@ def test_apply_web_form_pauses_for_review_and_enforces_gates(
             unsafe_job.id,
             generator=FakePacketGenerator(),
         )
+        unsafe_approval = client.post(f"/api/jobs/{unsafe_job.id}/apply-approval")
+        assert unsafe_approval.status_code == 200
         unsafe_resp = client.post(
             f"/api/jobs/{unsafe_job.id}/apply",
-            json={"explicit_approval": True},
+            json={"approval_token": unsafe_approval.json()["approval_token"]},
         )
         assert unsafe_resp.status_code == 400
         assert len(fake_playwright.calls) == 0
@@ -305,9 +308,11 @@ def test_apply_web_form_pauses_for_review_and_enforces_gates(
     jobs_service.update_pipeline_status(
         db_session, no_packet_job.id, JobPipelineStatus.PACKET_READY
     )
+    approval_resp = client.post(f"/api/jobs/{no_packet_job.id}/apply-approval")
+    assert approval_resp.status_code == 200
     apply_resp = client.post(
         f"/api/jobs/{no_packet_job.id}/apply",
-        json={"explicit_approval": True},
+        json={"approval_token": approval_resp.json()["approval_token"]},
     )
     assert apply_resp.status_code == 200
     data = apply_resp.json()
@@ -338,9 +343,11 @@ def test_apply_direct_email_respects_allow_gmail_auto_send_flag(
     )
 
     # Default ALLOW_GMAIL_AUTO_SEND=false -> draft_ready, zero external dispatches
+    draft_approval = client.post(f"/api/jobs/{mailto_job.id}/apply-approval")
+    assert draft_approval.status_code == 200
     draft_resp = client.post(
         f"/api/jobs/{mailto_job.id}/apply",
-        json={"explicit_approval": True},
+        json={"approval_token": draft_approval.json()["approval_token"]},
     )
     assert draft_resp.status_code == 200
     draft_data = draft_resp.json()
@@ -360,11 +367,13 @@ def test_apply_direct_email_respects_allow_gmail_auto_send_flag(
     monkeypatch.setenv("ALLOW_GMAIL_AUTO_SEND", "true")
     get_settings.cache_clear()
 
+    send_approval = client.post(f"/api/jobs/{mailto_job.id}/apply-approval")
+    assert send_approval.status_code == 200
     send_resp = client.post(
         f"/api/jobs/{mailto_job.id}/apply",
         json={
             "recipient_email": "direct-recruiter@remotecorp.dev",
-            "explicit_approval": True,
+            "approval_token": send_approval.json()["approval_token"],
         },
     )
     assert send_resp.status_code == 200

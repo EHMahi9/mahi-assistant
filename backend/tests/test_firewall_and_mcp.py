@@ -153,6 +153,7 @@ def client(
 ) -> Generator[tuple[TestClient, _FakePlaywrightRunner, _FakeEmailDispatcher], None, None]:
     """Provide a FastAPI TestClient wired to isolated DB and fake runners."""
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("OWNER_API_TOKEN", "test-owner-token")
     monkeypatch.setenv("APPLICATION_EXPORTS_DIR", str(tmp_path / "exports"))
     monkeypatch.setenv("ALLOW_GMAIL_AUTO_SEND", "false")
     monkeypatch.setenv("FIREWALL_STRICT_MODE", "true")
@@ -167,7 +168,7 @@ def client(
     app.dependency_overrides[get_session] = _override_session
     app.dependency_overrides[get_playwright_runner] = lambda: fake_playwright
     app.dependency_overrides[get_email_dispatcher] = lambda: fake_email
-    with TestClient(app) as test_client:
+    with TestClient(app, headers={"Authorization": "Bearer test-owner-token"}) as test_client:
         yield test_client, fake_playwright, fake_email
     app.dependency_overrides.clear()
     get_settings.cache_clear()
@@ -313,24 +314,36 @@ def test_apply_route_enforces_firewall_403_until_explicit_approval(
     assert "Zero-Trust Action Firewall" in omitted_resp.json()["detail"]
     assert len(fake_playwright.calls) == 0
 
-    # explicit_approval=false -> 403 Forbidden
-    false_resp = test_client.post(
-        f"/api/jobs/{job.id}/apply",
-        json={"explicit_approval": False},
-    )
-    assert false_resp.status_code == 403
-    assert len(fake_playwright.calls) == 0
-
-    # explicit_approval=true -> 200 OK
-    approved_resp = test_client.post(
+    # Raw explicit_approval=true without server-issued approval_token -> 403 Forbidden
+    spoofed_resp = test_client.post(
         f"/api/jobs/{job.id}/apply",
         json={"explicit_approval": True},
+    )
+    assert spoofed_resp.status_code == 403
+    assert len(fake_playwright.calls) == 0
+
+    # Server-issued single-use approval_token -> 200 OK
+    approval_resp = test_client.post(f"/api/jobs/{job.id}/apply-approval")
+    assert approval_resp.status_code == 200
+    token = approval_resp.json()["approval_token"]
+
+    approved_resp = test_client.post(
+        f"/api/jobs/{job.id}/apply",
+        json={"approval_token": token},
     )
     assert approved_resp.status_code == 200
     assert approved_resp.json()["status"] == "paused_for_review"
     assert len(fake_playwright.calls) == 1
 
-    # strict mode disabled -> allowed even without explicit_approval
+    # Replaying the consumed single-use token -> 409 Conflict
+    replay_resp = test_client.post(
+        f"/api/jobs/{job.id}/apply",
+        json={"approval_token": token},
+    )
+    assert replay_resp.status_code == 409
+    assert len(fake_playwright.calls) == 1
+
+    # strict mode disabled -> allowed even without approval_token
     monkeypatch.setenv("FIREWALL_STRICT_MODE", "false")
     get_settings.cache_clear()
     relaxed_resp = test_client.post(f"/api/jobs/{job.id}/apply", json={})

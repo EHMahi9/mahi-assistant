@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session
 
+from backend.app.core.auth import require_owner_auth
 from backend.app.core.database import get_session
 from backend.app.domains.habits import service
 from backend.app.domains.habits.parser import CheckInParser, get_checkin_parser
@@ -16,7 +17,11 @@ from backend.app.domains.habits.schemas import (
     HabitsTodaySummary,
 )
 
-router = APIRouter(prefix="/api/habits", tags=["habits"])
+router = APIRouter(
+    prefix="/api/habits",
+    tags=["habits"],
+    dependencies=[Depends(require_owner_auth)],
+)
 SessionDep = Annotated[Session, Depends(get_session)]
 ParserDep = Annotated[CheckInParser, Depends(get_checkin_parser)]
 

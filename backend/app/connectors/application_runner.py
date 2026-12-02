@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import parse_qs, unquote, urlparse
 
 from backend.app.core.config import get_settings
+from backend.app.core.network import DEFAULT_MAX_REDIRECTS, validate_external_url
 from backend.app.domains.jobs.models import ApplicationPacket, JobListing, UserProfile
 
 logger = logging.getLogger(__name__)
@@ -83,21 +84,69 @@ class EmailDispatcher(Protocol):
         ...
 
 
-def validate_web_application_url(url: str) -> str:
-    """Validate that a web/ATS application URL uses http:// or https:// with a valid host."""
+def validate_web_application_url(url: str, *, resolve_dns: bool = False) -> str:
+    """Validate that a web/ATS application URL uses http/https with a public host."""
+    try:
+        return validate_external_url(url, resolve_dns=resolve_dns)
+    except ValueError as exc:
+        raise ValueError(f"Unsafe or unsupported web application URL: {exc}") from exc
+
+
+def validate_application_target(
+    *,
+    job_url: str,
+    recipient_email: str | None = None,
+) -> None:
+    """Validate the target URL or mailto/email recipient before executing assisted apply."""
+    explicit_email = (
+        recipient_email.strip()
+        if recipient_email and recipient_email.strip()
+        else None
+    )
+    is_mailto = job_url.strip().lower().startswith("mailto:")
+    if explicit_email or is_mailto:
+        parsed_address, _ = _parse_mailto(job_url) if is_mailto else ("", None)
+        _validate_email_address(explicit_email or parsed_address)
+    else:
+        validate_web_application_url(job_url)
+
+
+def _count_redirect_hops(request: Any) -> int:
+    """Count how many HTTP redirects preceded this Playwright request."""
+    hops = 0
+    prev = getattr(request, "redirected_from", None)
+    while prev is not None and hops < 20:
+        hops += 1
+        prev = getattr(prev, "redirected_from", None)
+    return hops
+
+
+def is_playwright_request_allowed(
+    url: str,
+    *,
+    is_navigation: bool,
+    redirect_hops: int = 0,
+    max_redirects: int = DEFAULT_MAX_REDIRECTS,
+) -> bool:
+    """Check whether a Playwright navigation or subresource request is safe to allow."""
     cleaned = url.strip()
-    if not cleaned:
-        raise ValueError("Job listing URL cannot be empty.")
-    parsed = urlparse(cleaned)
-    scheme = parsed.scheme.lower()
-    if scheme not in {"http", "https"}:
-        raise ValueError(
-            f"Unsupported web application URL scheme '{parsed.scheme or 'none'}'. "
-            "Only http:// and https:// URLs are allowed."
-        )
-    if not parsed.netloc or not parsed.hostname or any(ch.isspace() for ch in parsed.netloc):
-        raise ValueError(f"Invalid web application URL host in '{cleaned}'.")
-    return cleaned
+    lowered = cleaned.lower()
+    if is_navigation:
+        if redirect_hops > max_redirects:
+            return False
+        try:
+            validate_external_url(cleaned, resolve_dns=False)
+        except ValueError:
+            return False
+        return True
+
+    if lowered.startswith(("data:", "blob:", "about:")):
+        return True
+    try:
+        validate_external_url(cleaned, resolve_dns=False)
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_mailto(url: str) -> tuple[str, str | None]:
@@ -152,7 +201,8 @@ class PlaywrightApplicationRunner:
     ) -> WebApplicationResult:
         from playwright.async_api import async_playwright
 
-        validated_url = validate_web_application_url(url)
+        settings = get_settings()
+        validated_url = validate_web_application_url(url, resolve_dns=True)
         links: dict[str, str] = json.loads(profile.links_json or "{}")
         screening_answers: dict[str, str] = json.loads(packet.screening_answers_json or "{}")
 
@@ -163,7 +213,23 @@ class PlaywrightApplicationRunner:
         browser = await playwright_ctx.chromium.launch(headless=headless)
         try:
             page = await browser.new_page()
+
+            async def _guard_route(route: Any) -> None:
+                req = route.request
+                allowed = is_playwright_request_allowed(
+                    req.url,
+                    is_navigation=req.is_navigation_request(),
+                    redirect_hops=_count_redirect_hops(req),
+                    max_redirects=settings.OUTBOUND_MAX_REDIRECTS,
+                )
+                if not allowed:
+                    await route.abort()
+                    return
+                await route.continue_()
+
+            await page.route("**/*", _guard_route)
             await page.goto(validated_url, wait_until="domcontentloaded", timeout=30000)
+            validate_web_application_url(page.url, resolve_dns=True)
 
             candidate_inputs: list[tuple[list[str], str, str]] = [
                 (

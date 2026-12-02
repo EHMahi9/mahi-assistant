@@ -450,9 +450,19 @@ export interface PdfExportResponse {
   exported_at: string;
 }
 
+export interface JobActionApprovalRead {
+  approval_id: number;
+  job_id: number;
+  application_packet_id: number;
+  action: string;
+  approval_token: string;
+  expires_at: string;
+}
+
 export interface JobApplyRequest {
   recipient_email?: string | null;
   subject?: string | null;
+  approval_token?: string | null;
   explicit_approval?: boolean;
 }
 

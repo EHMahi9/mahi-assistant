@@ -11,6 +11,7 @@ from backend.app.domains.inbox.models import (  # noqa: F401
 )
 from backend.app.domains.jobs.models import (  # noqa: F401
     ApplicationPacket,
+    JobActionApproval,
     JobListing,
     UserProfile,
 )

@@ -73,13 +73,14 @@ def client(
 ) -> Generator[TestClient, None, None]:
     """Provide a FastAPI TestClient wired to the isolated test DB with scheduler disabled."""
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("OWNER_API_TOKEN", "test-owner-token")
     get_settings.cache_clear()
 
     def _override_session() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_session] = _override_session
-    with TestClient(app) as test_client:
+    with TestClient(app, headers={"Authorization": "Bearer test-owner-token"}) as test_client:
         yield test_client
     app.dependency_overrides.clear()
     get_settings.cache_clear()

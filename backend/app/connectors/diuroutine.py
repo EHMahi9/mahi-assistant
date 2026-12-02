@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -12,6 +13,7 @@ from sqlmodel import Session, select
 
 from backend.app.connectors.telegram_bot import telegram_bot
 from backend.app.core.config import get_settings
+from backend.app.core.network import MAX_HTML_BYTES, safe_fetch_bytes
 from backend.app.domains.inbox.service import NotifyFn
 from backend.app.domains.schedule.models import RoutineTemplate
 
@@ -269,15 +271,28 @@ def parse_diu_routine_payload(payload: Any) -> list[DiuRoutineSlot]:
     return []
 
 
-async def default_fetch_routine(base_url: str, section_key: str) -> Any:
-    """Query diuroutine.com for the given batch+section search key (e.g. '43k')."""
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        response = await client.get(base_url, params={"section": section_key})
-        response.raise_for_status()
-        content_type = response.headers.get("content-type", "").lower()
-        if "application/json" in content_type:
-            return response.json()
-        return response.text
+async def default_fetch_routine(
+    base_url: str,
+    section_key: str,
+    *,
+    resolve_dns: bool = True,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> Any:
+    """Query diuroutine.com safely with URL, redirect, timeout, and byte-size guards."""
+    settings = get_settings()
+    body, content_type, _final_url = await safe_fetch_bytes(
+        base_url,
+        max_bytes=MAX_HTML_BYTES,
+        max_redirects=settings.OUTBOUND_MAX_REDIRECTS,
+        timeout_seconds=20.0,
+        resolve_dns=resolve_dns,
+        params={"section": section_key},
+        transport=transport,
+    )
+    text = body.decode("utf-8", errors="replace")
+    if "application/json" in content_type.lower():
+        return json.loads(text)
+    return text
 
 
 async def sync_diu_routine(

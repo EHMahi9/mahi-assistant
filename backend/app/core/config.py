@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     DIU_NOTICE_URL: str = "https://daffodilvarsity.edu.bd/department/swe/notice"
     DIU_ROUTINE_URL: str = "https://www.diuroutine.com/"
     WHATSAPP_WEBHOOK_SECRET: str | None = None
+    OWNER_API_TOKEN: str | None = None
+    CONNECTOR_API_TOKEN: str | None = None
+    AUTH_ALLOW_LOOPBACK_BYPASS: bool = True
+    OUTBOUND_MAX_REDIRECTS: int = 3
+    DIU_MAX_PDF_BYTES: int = 10 * 1024 * 1024
+    DIU_MAX_PDF_PAGES: int = 50
+    DIU_MAX_PDF_TEXT_CHARS: int = 500_000
+    DIU_PDF_PARSE_TIMEOUT_SECONDS: float = 10.0
+    JOB_APPROVAL_TTL_MINUTES: int = 30
     APPLICATION_EXPORTS_DIR: str = "data/applications"
     PLAYWRIGHT_HEADLESS: bool = False
     ALLOW_GMAIL_AUTO_SEND: bool = False
@@ -62,6 +71,8 @@ class Settings(BaseSettings):
         "TELEGRAM_OWNER_CHAT_ID",
         "TELEGRAM_API_ID",
         "WHATSAPP_WEBHOOK_SECRET",
+        "OWNER_API_TOKEN",
+        "CONNECTOR_API_TOKEN",
         mode="before",
     )
     @classmethod

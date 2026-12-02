@@ -1,13 +1,16 @@
-import hmac
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session
 
 from backend.app.connectors.diu_notices import sync_diu_notices
 from backend.app.connectors.gmail import sync_all_gmail_accounts
 from backend.app.connectors.telegram_user import sync_telegram_watched_chats
-from backend.app.core.config import get_settings
+from backend.app.core.auth import (
+    require_connector_or_owner_auth,
+    require_owner_auth,
+    require_whatsapp_webhook_auth,
+)
 from backend.app.core.database import get_session
 from backend.app.domains.inbox import service
 from backend.app.domains.inbox.models import EventCategory, Platform, SourceType
@@ -23,7 +26,11 @@ router = APIRouter(prefix="/api/inbox", tags=["inbox"])
 SessionDep = Annotated[Session, Depends(get_session)]
 
 
-@router.get("/feed", response_model=list[UnifiedEventRead])
+@router.get(
+    "/feed",
+    response_model=list[UnifiedEventRead],
+    dependencies=[Depends(require_owner_auth)],
+)
 def get_priority_feed(
     session: SessionDep,
     min_urgency: int | None = Query(default=None, ge=1, le=100),
@@ -46,6 +53,7 @@ def get_priority_feed(
     "/ingest",
     response_model=UnifiedEventRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_connector_or_owner_auth)],
 )
 async def ingest_event(payload: UnifiedEventIngest, session: SessionDep) -> UnifiedEventRead:
     """Ingest, deduplicate, and triage an external event (connectors/webhooks)."""
@@ -56,7 +64,11 @@ async def ingest_event(payload: UnifiedEventIngest, session: SessionDep) -> Unif
     return UnifiedEventRead.model_validate(event)
 
 
-@router.post("/events/{event_id}/read", response_model=UnifiedEventRead)
+@router.post(
+    "/events/{event_id}/read",
+    response_model=UnifiedEventRead,
+    dependencies=[Depends(require_owner_auth)],
+)
 def mark_event_read(event_id: int, session: SessionDep) -> UnifiedEventRead:
     """Mark an inbox event as read."""
     try:
@@ -66,7 +78,11 @@ def mark_event_read(event_id: int, session: SessionDep) -> UnifiedEventRead:
     return UnifiedEventRead.model_validate(event)
 
 
-@router.post("/sync", response_model=SyncSummary)
+@router.post(
+    "/sync",
+    response_model=SyncSummary,
+    dependencies=[Depends(require_owner_auth)],
+)
 async def sync_connectors(session: SessionDep) -> SyncSummary:
     """Manually trigger Gmail, Telegram, and DIU SWE notice ingestion."""
     gmail_count = await sync_all_gmail_accounts(session)
@@ -80,23 +96,16 @@ async def sync_connectors(session: SessionDep) -> SyncSummary:
     )
 
 
-@router.post("/webhooks/whatsapp", response_model=WhatsAppWebhookResponse)
+@router.post(
+    "/webhooks/whatsapp",
+    response_model=WhatsAppWebhookResponse,
+    dependencies=[Depends(require_whatsapp_webhook_auth)],
+)
 async def receive_whatsapp_webhook(
     payload: WhatsAppWebhookPayload,
     session: SessionDep,
-    x_webhook_secret: Annotated[str | None, Header(alias="X-Webhook-Secret")] = None,
 ) -> WhatsAppWebhookResponse:
     """Ingest read-only WhatsApp messages forwarded from an external Baileys bridge."""
-    settings = get_settings()
-    if settings.WHATSAPP_WEBHOOK_SECRET:
-        if not x_webhook_secret or not hmac.compare_digest(
-            x_webhook_secret, settings.WHATSAPP_WEBHOOK_SECRET
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing X-Webhook-Secret",
-            )
-
     cleaned_text = (payload.text or "").strip()
     if not cleaned_text:
         return WhatsAppWebhookResponse(ignored=True, reason="empty_or_non_text")

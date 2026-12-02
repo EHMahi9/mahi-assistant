@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -15,6 +17,7 @@ from pypdf import PdfReader
 from sqlmodel import Session, select
 
 from backend.app.core.config import get_settings
+from backend.app.core.network import MAX_HTML_BYTES, safe_fetch_bytes, validate_external_url
 from backend.app.domains.inbox import service as inbox_service
 from backend.app.domains.inbox.models import AccountStatus, Platform, SourceType, UnifiedEvent
 from backend.app.domains.inbox.schemas import UnifiedEventIngest
@@ -65,29 +68,95 @@ class DiuNoticeItem:
     summary: str = ""
 
 
-async def default_fetch_html(url: str) -> str:
-    """Fetch HTML content asynchronously via httpx."""
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        response = await client.get(url)
-        response.raise_for_status()
-        return response.text
+MAX_NOTICES_PER_SYNC = 100
+MAX_PDFS_PER_NOTICE = 5
 
 
-async def default_fetch_pdf_bytes(url: str) -> bytes:
-    """Download PDF attachment bytes asynchronously via httpx."""
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-        response = await client.get(url)
-        response.raise_for_status()
-        return response.content
+async def default_fetch_html(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> str:
+    """Fetch HTML content asynchronously with URL, redirect, timeout, and byte-size guards."""
+    settings = get_settings()
+    body, _content_type, _final_url = await safe_fetch_bytes(
+        url,
+        max_bytes=MAX_HTML_BYTES,
+        max_redirects=settings.OUTBOUND_MAX_REDIRECTS,
+        timeout_seconds=20.0,
+        resolve_dns=resolve_dns,
+        transport=transport,
+    )
+    return body.decode("utf-8", errors="replace")
 
 
-def extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Extract plain text across all pages of a PDF document using pypdf."""
+async def default_fetch_pdf_bytes(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> bytes:
+    """Download PDF attachment bytes asynchronously with redirect and byte-size guards."""
+    settings = get_settings()
+    body, _content_type, _final_url = await safe_fetch_bytes(
+        url,
+        max_bytes=settings.DIU_MAX_PDF_BYTES,
+        max_redirects=settings.OUTBOUND_MAX_REDIRECTS,
+        timeout_seconds=30.0,
+        resolve_dns=resolve_dns,
+        transport=transport,
+    )
+    return body
+
+
+def extract_pdf_text(
+    pdf_bytes: bytes,
+    *,
+    max_bytes: int | None = None,
+    max_pages: int | None = None,
+    max_chars: int | None = None,
+    max_parse_seconds: float | None = None,
+) -> str:
+    """Extract plain text from a PDF document with byte, page, text-size, and time caps."""
+    settings = get_settings()
+    byte_limit = max_bytes if max_bytes is not None else settings.DIU_MAX_PDF_BYTES
+    page_limit = max_pages if max_pages is not None else settings.DIU_MAX_PDF_PAGES
+    char_limit = max_chars if max_chars is not None else settings.DIU_MAX_PDF_TEXT_CHARS
+    time_limit = (
+        max_parse_seconds
+        if max_parse_seconds is not None
+        else settings.DIU_PDF_PARSE_TIMEOUT_SECONDS
+    )
+
+    if len(pdf_bytes) > byte_limit:
+        raise ValueError(
+            f"PDF payload ({len(pdf_bytes)} bytes) exceeds maximum allowed {byte_limit} bytes."
+        )
+    if not pdf_bytes.lstrip().startswith(b"%PDF-"):
+        raise ValueError("Invalid PDF payload: missing %PDF- header.")
+
+    started = time.monotonic()
     reader = PdfReader(io.BytesIO(pdf_bytes))
+    if len(reader.pages) > page_limit:
+        raise ValueError(
+            f"PDF page count ({len(reader.pages)}) exceeds maximum allowed {page_limit} pages."
+        )
+
     pages: list[str] = []
+    total_chars = 0
     for page in reader.pages:
+        if (time.monotonic() - started) > time_limit:
+            raise ValueError(
+                f"PDF text extraction exceeded timeout of {time_limit:.1f} seconds."
+            )
         text = page.extract_text() or ""
         if text.strip():
+            total_chars += len(text)
+            if total_chars > char_limit:
+                raise ValueError(
+                    f"Extracted PDF text exceeded maximum allowed {char_limit} characters."
+                )
             pages.append(text)
     return "\n".join(pages)
 
@@ -218,7 +287,11 @@ def parse_diu_notices_html(html: str, base_url: str) -> list[DiuNoticeItem]:
             href = str(link["href"]).strip()
             if not href or href.startswith("#") or href.lower().startswith("javascript:"):
                 continue
-            abs_url = urljoin(base_url, href)
+            raw_abs_url = urljoin(base_url, href)
+            try:
+                abs_url = validate_external_url(raw_abs_url, resolve_dns=False)
+            except ValueError:
+                continue
             link_text = " ".join(link.get_text(" ", strip=True).split())
 
             if ".pdf" in href.lower():
@@ -299,11 +372,17 @@ async def sync_diu_notices(
     settings = get_settings()
     if not settings.DIU_NOTICE_URL:
         return 0
+    try:
+        notice_board_url = validate_external_url(settings.DIU_NOTICE_URL, resolve_dns=False)
+    except ValueError as exc:
+        logger.warning("Invalid DIU_NOTICE_URL (%s): %s", settings.DIU_NOTICE_URL, exc)
+        return 0
+
     account = inbox_service.get_or_create_account(
         session,
         platform=Platform.DIU_NOTICE,
         account_label="DIU SWE Notice Board",
-        external_account_id=settings.DIU_NOTICE_URL,
+        external_account_id=notice_board_url,
     )
     if account.status == AccountStatus.PAUSED.value:
         return 0
@@ -311,15 +390,14 @@ async def sync_diu_notices(
 
     html_fetcher = fetch_html_fn or default_fetch_html
     pdf_fetcher = fetch_pdf_bytes_fn or default_fetch_pdf_bytes
-    pdf_extractor = extract_pdf_text_fn or extract_pdf_text
 
     try:
-        html = await html_fetcher(settings.DIU_NOTICE_URL)
+        html = await html_fetcher(notice_board_url)
     except Exception as exc:
-        logger.warning("DIU notice board fetch failed (%s): %s", settings.DIU_NOTICE_URL, exc)
+        logger.warning("DIU notice board fetch failed (%s): %s", notice_board_url, exc)
         return 0
 
-    notices = parse_diu_notices_html(html, settings.DIU_NOTICE_URL)
+    notices = parse_diu_notices_html(html, notice_board_url)[:MAX_NOTICES_PER_SYNC]
     if not notices:
         account.last_synced_at = utcnow()
         session.add(account)
@@ -346,10 +424,17 @@ async def sync_diu_notices(
 
         if _is_exam_or_routine_notice(item):
             filtered_chunks: list[str] = []
-            for pdf_url in item.attachment_urls:
+            for raw_pdf_url in item.attachment_urls[:MAX_PDFS_PER_NOTICE]:
                 try:
+                    pdf_url = validate_external_url(raw_pdf_url, resolve_dns=False)
                     pdf_bytes = await pdf_fetcher(pdf_url)
-                    pdf_text = pdf_extractor(pdf_bytes)
+                    if extract_pdf_text_fn is not None:
+                        pdf_text = extract_pdf_text_fn(pdf_bytes)
+                    else:
+                        pdf_text = await asyncio.wait_for(
+                            asyncio.to_thread(extract_pdf_text, pdf_bytes),
+                            timeout=settings.DIU_PDF_PARSE_TIMEOUT_SECONDS,
+                        )
                     filtered = filter_pdf_text_for_batch_section(
                         pdf_text,
                         settings.DIU_BATCH,
@@ -358,7 +443,7 @@ async def sync_diu_notices(
                     if filtered:
                         filtered_chunks.append(filtered)
                 except Exception as exc:
-                    logger.warning("Failed parsing DIU notice PDF %s: %s", pdf_url, exc)
+                    logger.warning("Failed parsing DIU notice PDF %s: %s", raw_pdf_url, exc)
 
             if filtered_chunks:
                 body_parts.append(

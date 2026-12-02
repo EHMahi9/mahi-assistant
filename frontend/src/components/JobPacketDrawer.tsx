@@ -12,7 +12,13 @@ import {
   Rocket,
   X,
 } from "lucide-react";
-import { ApiError, applyToJob, exportJobPdf, updateJobStatus } from "@/lib/api";
+import {
+  ApiError,
+  applyToJob,
+  exportJobPdf,
+  issueJobApplyApproval,
+  updateJobStatus,
+} from "@/lib/api";
 import { formatDhakaDateTime, formatLabel } from "@/lib/format";
 import type {
   ApplicationPacketRead,
@@ -85,8 +91,9 @@ export function JobPacketDrawer({
     setActionError(null);
     try {
       const trimmedEmail = recipientEmail.trim();
+      const approval = await issueJobApplyApproval(job.id);
       const result = await applyToJob(job.id, {
-        explicit_approval: true,
+        approval_token: approval.approval_token,
         ...(trimmedEmail ? { recipient_email: trimmedEmail } : {}),
       });
       setApplyResult(result);

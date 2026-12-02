@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 
+from backend.app.core.config import get_settings
 from backend.app.core.database import get_session
 from backend.app.domains.schedule.models import ScheduleAdjustment, ScheduleBlock
 from backend.app.main import app
@@ -16,8 +17,12 @@ DHAKA_TZ = ZoneInfo("Asia/Dhaka")
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     """Provide a TestClient backed by an isolated temporary SQLite database."""
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("OWNER_API_TOKEN", "test-owner-token")
+    get_settings.cache_clear()
+
     db_path = tmp_path / "test_schedule.db"
     test_engine = create_engine(
         f"sqlite:///{db_path}",
@@ -38,11 +43,12 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
 
     app.dependency_overrides[get_session] = _override_get_session
     try:
-        with TestClient(app) as test_client:
+        with TestClient(app, headers={"Authorization": "Bearer test-owner-token"}) as test_client:
             yield test_client
     finally:
         app.dependency_overrides.clear()
         test_engine.dispose()
+        get_settings.cache_clear()
 
 
 def _create_template(

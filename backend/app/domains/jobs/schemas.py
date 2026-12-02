@@ -159,11 +159,29 @@ class PdfExportResponse(BaseModel):
     exported_at: datetime
 
 
+class JobActionApprovalRequest(BaseModel):
+    """Request to mint a server-side single-use approval token for a job action."""
+
+    action: Literal["apply"] = "apply"
+
+
+class JobActionApprovalRead(BaseModel):
+    """Server-issued single-use approval token bound to a specific job, packet, and action."""
+
+    approval_id: int
+    job_id: int
+    application_packet_id: int
+    action: str
+    approval_token: str
+    expires_at: datetime
+
+
 class JobApplyRequest(BaseModel):
     """Optional parameters for assisted job application execution."""
 
     recipient_email: str | None = Field(default=None, max_length=320)
     subject: str | None = Field(default=None, max_length=300)
+    approval_token: str | None = Field(default=None, max_length=256)
     explicit_approval: bool = False
 
 

@@ -9,12 +9,15 @@ from backend.app.connectors.application_runner import (
     PlaywrightApplicationRunner,
     PlaywrightRunner,
 )
+from backend.app.core.auth import require_owner_auth
 from backend.app.core.database import get_session
 from backend.app.core.firewall import FirewallPolicyError
 from backend.app.domains.jobs import service
 from backend.app.domains.jobs.models import JobPipelineStatus
 from backend.app.domains.jobs.schemas import (
     ApplicationPacketRead,
+    JobActionApprovalRead,
+    JobActionApprovalRequest,
     JobApplyRequest,
     JobApplyResponse,
     JobIngestRequest,
@@ -25,7 +28,11 @@ from backend.app.domains.jobs.schemas import (
     UserProfileUpsert,
 )
 
-router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+router = APIRouter(
+    prefix="/api/jobs",
+    tags=["jobs"],
+    dependencies=[Depends(require_owner_auth)],
+)
 SessionDep = Annotated[Session, Depends(get_session)]
 
 
@@ -141,6 +148,32 @@ def export_pdf(job_id: int, session: SessionDep) -> PdfExportResponse:
     )
 
 
+@router.post("/{job_id}/apply-approval", response_model=JobActionApprovalRead)
+def issue_apply_approval(
+    job_id: int,
+    session: SessionDep,
+    payload: JobActionApprovalRequest | None = None,
+) -> JobActionApprovalRead:
+    """Issue a single-use server-side approval token bound to (job_id, packet, action)."""
+    action = payload.action if payload else "apply"
+    try:
+        approval, raw_token = service.issue_job_action_approval(session, job_id, action=action)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    assert approval.id is not None
+    return JobActionApprovalRead(
+        approval_id=approval.id,
+        job_id=approval.job_listing_id,
+        application_packet_id=approval.application_packet_id,
+        action=approval.action,
+        approval_token=raw_token,
+        expires_at=approval.expires_at,
+    )
+
+
 @router.post("/{job_id}/apply", response_model=JobApplyResponse)
 async def apply_to_job(
     job_id: int,
@@ -156,10 +189,12 @@ async def apply_to_job(
             job_id,
             recipient_email=payload.recipient_email if payload else None,
             email_subject=payload.subject if payload else None,
-            has_explicit_approval=payload.explicit_approval if payload else False,
+            approval_token=payload.approval_token if payload else None,
             playwright_runner=playwright_runner,
             email_dispatcher=email_dispatcher,
         )
+    except service.JobApprovalConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except FirewallPolicyError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LookupError as exc:

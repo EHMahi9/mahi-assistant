@@ -1,7 +1,11 @@
+import hashlib
 import json
+import secrets
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from sqlalchemy import update
 from sqlmodel import Session, col, select
 
 from backend.app.connectors.application_runner import (
@@ -9,10 +13,14 @@ from backend.app.connectors.application_runner import (
     EmailDispatcher,
     PlaywrightRunner,
     run_assisted_application,
+    validate_application_target,
 )
 from backend.app.connectors.telegram_bot import telegram_bot
+from backend.app.core.config import get_settings
 from backend.app.core.firewall import (
     ActionTier,
+    FirewallPolicyError,
+    TrustLevel,
     classify_content_trust,
     enforce_action_policy,
 )
@@ -24,6 +32,7 @@ from backend.app.domains.jobs.generator import (
 from backend.app.domains.jobs.matcher import score_job_against_skills
 from backend.app.domains.jobs.models import (
     ApplicationPacket,
+    JobActionApproval,
     JobListing,
     JobPipelineStatus,
     UserProfile,
@@ -248,6 +257,151 @@ _APPLICABLE_STATUSES = {
 }
 
 
+class JobApprovalConflictError(Exception):
+    """Raised when a single-use job approval token has already been consumed or revoked."""
+
+
+def _hash_approval_token(raw_token: str) -> str:
+    """Return SHA-256 hex digest of a raw single-use approval token."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _as_utc(dt: datetime) -> datetime:
+    """Normalize a datetime (naive or aware) to UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def issue_job_action_approval(
+    session: Session,
+    job_id: int,
+    *,
+    action: str = "apply",
+) -> tuple[JobActionApproval, str]:
+    """Mint a single-use server-side approval record bound to (job_id, packet, action)."""
+    job = session.get(JobListing, job_id)
+    if job is None:
+        raise LookupError(f"JobListing {job_id} not found")
+
+    packet = session.exec(
+        select(ApplicationPacket).where(ApplicationPacket.job_listing_id == job_id)
+    ).first()
+    if packet is None or packet.id is None:
+        raise LookupError(f"ApplicationPacket for JobListing {job_id} not found")
+
+    if job.pipeline_status not in _APPLICABLE_STATUSES:
+        raise ValueError(
+            f"JobListing {job_id} has status '{job.pipeline_status}' and cannot be approved for "
+            "application; status must be 'packet_ready' or 'approved'."
+        )
+
+    profile = session.exec(select(UserProfile)).first()
+    if profile is None:
+        raise ValueError("UserProfile must be configured before issuing an application approval.")
+
+    settings = get_settings()
+    raw_token = secrets.token_urlsafe(32)
+    now = utcnow()
+    expires_at = now + timedelta(minutes=max(1, settings.JOB_APPROVAL_TTL_MINUTES))
+
+    approval = JobActionApproval(
+        job_listing_id=job_id,
+        application_packet_id=packet.id,
+        action=action,
+        token_hash=_hash_approval_token(raw_token),
+        issued_at=now,
+        expires_at=expires_at,
+    )
+    session.add(approval)
+    session.commit()
+    session.refresh(approval)
+    return approval, raw_token
+
+
+def _verify_job_action_approval(
+    session: Session,
+    *,
+    job_id: int,
+    packet_id: int,
+    action: str,
+    approval_token: str | None,
+    trust_level: TrustLevel,
+) -> JobActionApproval:
+    """Validate a server-issued approval token against (job_id, packet_id, action)."""
+    cleaned_token = (approval_token or "").strip()
+    if not cleaned_token:
+        raise FirewallPolicyError(
+            "Zero-Trust Action Firewall blocked external side effect: "
+            "a server-issued single-use approval token is required.",
+            action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+            trust_level=trust_level,
+            reason="Missing server-issued approval token.",
+        )
+
+    record = session.exec(
+        select(JobActionApproval).where(
+            JobActionApproval.token_hash == _hash_approval_token(cleaned_token)
+        )
+    ).first()
+    if record is None:
+        raise FirewallPolicyError(
+            "Zero-Trust Action Firewall blocked external side effect: "
+            "invalid or unrecognized approval token.",
+            action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+            trust_level=trust_level,
+            reason="Invalid approval token.",
+        )
+
+    if (
+        record.job_listing_id != job_id
+        or record.application_packet_id != packet_id
+        or record.action != action
+    ):
+        raise FirewallPolicyError(
+            "Zero-Trust Action Firewall blocked external side effect: "
+            "approval token is bound to a different job, packet, or action.",
+            action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+            trust_level=trust_level,
+            reason="Approval token mismatch.",
+        )
+
+    if record.revoked or record.used_at is not None:
+        raise JobApprovalConflictError(
+            "Approval token has already been used or revoked; request a fresh approval."
+        )
+
+    if _as_utc(record.expires_at) <= utcnow():
+        raise FirewallPolicyError(
+            "Zero-Trust Action Firewall blocked external side effect: "
+            "approval token has expired.",
+            action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+            trust_level=trust_level,
+            reason="Expired approval token.",
+        )
+
+    return record
+
+
+def _consume_job_action_approval(session: Session, approval_id: int) -> None:
+    """Atomically consume a single-use JobActionApproval record before dispatch."""
+    stmt = (
+        update(JobActionApproval)
+        .where(
+            JobActionApproval.id == approval_id,  # type: ignore[arg-type]
+            JobActionApproval.used_at.is_(None),  # type: ignore[union-attr]
+            JobActionApproval.revoked.is_(False),  # type: ignore[attr-defined]
+        )
+        .values(used_at=utcnow())
+    )
+    result = session.execute(stmt)
+    session.commit()
+    if getattr(result, "rowcount", 0) != 1:
+        raise JobApprovalConflictError(
+            "Approval token has already been used or revoked; request a fresh approval."
+        )
+
+
 def export_packet_pdf(
     session: Session,
     job_id: int,
@@ -269,7 +423,7 @@ async def apply_to_job(
     *,
     recipient_email: str | None = None,
     email_subject: str | None = None,
-    has_explicit_approval: bool = False,
+    approval_token: str | None = None,
     exports_dir: Path | None = None,
     playwright_runner: PlaywrightRunner | None = None,
     email_dispatcher: EmailDispatcher | None = None,
@@ -282,7 +436,7 @@ async def apply_to_job(
     packet = session.exec(
         select(ApplicationPacket).where(ApplicationPacket.job_listing_id == job_id)
     ).first()
-    if packet is None:
+    if packet is None or packet.id is None:
         raise LookupError(f"ApplicationPacket for JobListing {job_id} not found")
 
     if job.pipeline_status not in _APPLICABLE_STATUSES:
@@ -307,15 +461,37 @@ async def apply_to_job(
         source_type=source_type,
         platform=job.source_platform,
     )
+
+    settings = get_settings()
+    approval_record: JobActionApproval | None = None
+    requires_token = (
+        settings.FIREWALL_STRICT_MODE and trust_level == TrustLevel.UNTRUSTED_EXTERNAL
+    )
+    if requires_token or (approval_token is not None and approval_token.strip()):
+        approval_record = _verify_job_action_approval(
+            session,
+            job_id=job_id,
+            packet_id=packet.id,
+            action="apply",
+            approval_token=approval_token,
+            trust_level=trust_level,
+        )
+
     enforce_action_policy(
         ActionTier.EXTERNAL_SIDE_EFFECT,
         trust_level,
-        has_explicit_approval=has_explicit_approval,
+        has_explicit_approval=approval_record is not None,
         reason=(
             f"Assisted application dispatch for job {job_id} ({job.title} @ {job.company}) "
             f"with source '{job.source_platform}'."
         ),
     )
+
+    validate_application_target(job_url=job.url, recipient_email=recipient_email)
+
+    if approval_record is not None:
+        assert approval_record.id is not None
+        _consume_job_action_approval(session, approval_record.id)
 
     pdf_result = export_resume_markdown_to_pdf(
         job_id=job_id,
