@@ -41,10 +41,6 @@ const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 ).replace(/\/+$/, "");
 
-const OWNER_API_TOKEN = (
-  process.env.NEXT_PUBLIC_OWNER_API_TOKEN ?? ""
-).trim();
-
 export class ApiError extends Error {
   status: number;
   detail: string;
@@ -58,15 +54,10 @@ export class ApiError extends Error {
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const authHeaders: Record<string, string> = OWNER_API_TOKEN
-    ? { Authorization: `Bearer ${OWNER_API_TOKEN}` }
-    : {};
-
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
-      ...authHeaders,
       ...(init?.headers ?? {}),
     },
     cache: "no-store",

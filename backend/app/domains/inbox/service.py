@@ -1,6 +1,8 @@
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from backend.app.connectors.telegram_bot import telegram_bot
@@ -9,6 +11,7 @@ from backend.app.domains.inbox.models import (
     AccountStatus,
     ConnectedAccount,
     EventCategory,
+    NotificationStatus,
     Platform,
     UnifiedEvent,
 )
@@ -17,7 +20,9 @@ from backend.app.domains.inbox.triage import TriageClassifier, triage_event
 from backend.app.domains.schedule.models import utcnow
 from backend.app.domains.schedule.schemas import to_local_tz
 
-NotifyFn = Callable[[str], Awaitable[None]]
+logger = logging.getLogger(__name__)
+
+NotifyFn = Callable[[str], Awaitable[bool | None]]
 
 
 def _normalize_to_utc(dt: datetime | None) -> datetime:
@@ -53,7 +58,14 @@ def get_or_create_account(
         status=AccountStatus.ACTIVE.value,
     )
     session.add(account)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        existing = session.exec(stmt).first()
+        if existing is not None:
+            return existing
+        raise
     session.refresh(account)
     return account
 
@@ -71,14 +83,51 @@ def _format_urgent_alert(event: UnifiedEvent) -> str:
     )
 
 
-async def ingest_event(
+async def _deliver_event_notification(
+    session: Session,
+    event: UnifiedEvent,
+    *,
+    notify_fn: NotifyFn | None = None,
+) -> bool:
+    """Attempt Telegram delivery for an urgent UnifiedEvent and persist accurate delivery state."""
+    alert_text = _format_urgent_alert(event)
+    sender = notify_fn if notify_fn is not None else telegram_bot.send_message
+    event.notification_attempts += 1
+    event.last_notification_attempt_at = utcnow()
+
+    delivered = False
+    try:
+        result = await sender(alert_text)
+    except Exception as exc:
+        logger.warning("Inbox urgent alert delivery failed for event %s: %s", event.id, exc)
+        event.notified_user = False
+        event.notification_status = NotificationStatus.FAILED.value
+        event.notification_error = str(exc)[:500]
+    else:
+        if result is False:
+            event.notified_user = False
+            event.notification_status = NotificationStatus.PENDING.value
+            event.notification_error = "Telegram bot unconfigured or unavailable"
+        else:
+            event.notified_user = True
+            event.notification_status = NotificationStatus.DELIVERED.value
+            event.notification_error = None
+            delivered = True
+
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    return delivered
+
+
+async def ingest_event_with_status(
     session: Session,
     payload: UnifiedEventIngest,
     *,
     classifier: TriageClassifier | None = None,
     notify_fn: NotifyFn | None = None,
-) -> UnifiedEvent:
-    """Deduplicate, triage, persist, and optionally notify for an incoming inbox event."""
+) -> tuple[UnifiedEvent, bool]:
+    """Deduplicate, triage, persist, and notify; return (event, newly_created)."""
     if payload.account_id is not None:
         account = session.get(ConnectedAccount, payload.account_id)
         if account is None:
@@ -101,9 +150,11 @@ async def ingest_event(
     )
     existing = session.exec(existing_stmt).first()
     if existing is not None:
-        return existing
+        return existing, False
 
+    settings = get_settings()
     triage = triage_event(payload, classifier=classifier)
+    requires_notification = triage.urgency_score >= settings.URGENCY_NOTIFY_THRESHOLD
     event = UnifiedEvent(
         account_id=account_id,
         external_id=payload.external_id,
@@ -116,24 +167,80 @@ async def ingest_event(
         urgency_score=triage.urgency_score,
         category=triage.category.value,
         notified_user=False,
+        notification_status=(
+            NotificationStatus.PENDING.value
+            if requires_notification
+            else NotificationStatus.NOT_REQUIRED.value
+        ),
+        notification_attempts=0,
         is_read=False,
         action_required=triage.action_required,
     )
     session.add(event)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raced = session.exec(existing_stmt).first()
+        if raced is not None:
+            return raced, False
+        raise
     session.refresh(event)
 
-    settings = get_settings()
-    if event.urgency_score >= settings.URGENCY_NOTIFY_THRESHOLD and not event.notified_user:
-        alert_text = _format_urgent_alert(event)
-        sender = notify_fn if notify_fn is not None else telegram_bot.send_message
-        await sender(alert_text)
-        event.notified_user = True
-        session.add(event)
-        session.commit()
-        session.refresh(event)
+    if requires_notification and not event.notified_user:
+        await _deliver_event_notification(session, event, notify_fn=notify_fn)
 
+    return event, True
+
+
+async def ingest_event(
+    session: Session,
+    payload: UnifiedEventIngest,
+    *,
+    classifier: TriageClassifier | None = None,
+    notify_fn: NotifyFn | None = None,
+) -> UnifiedEvent:
+    """Deduplicate, triage, persist, and optionally notify for an incoming inbox event."""
+    event, _ = await ingest_event_with_status(
+        session,
+        payload,
+        classifier=classifier,
+        notify_fn=notify_fn,
+    )
     return event
+
+
+async def retry_pending_notifications(
+    session: Session,
+    *,
+    notify_fn: NotifyFn | None = None,
+    max_attempts: int = 5,
+    limit: int = 50,
+) -> int:
+    """Retry undelivered urgent inbox alerts (pending or failed) up to max_attempts."""
+    settings = get_settings()
+    stmt = (
+        select(UnifiedEvent)
+        .where(
+            UnifiedEvent.notified_user.is_(False),  # type: ignore[attr-defined]
+            UnifiedEvent.urgency_score >= settings.URGENCY_NOTIFY_THRESHOLD,
+            col(UnifiedEvent.notification_status).in_(
+                [NotificationStatus.PENDING.value, NotificationStatus.FAILED.value]
+            ),
+            UnifiedEvent.notification_attempts < max_attempts,
+        )
+        .order_by(
+            col(UnifiedEvent.urgency_score).desc(),
+            col(UnifiedEvent.received_at).desc(),
+        )
+        .limit(limit)
+    )
+    pending_events = list(session.exec(stmt).all())
+    delivered_count = 0
+    for event in pending_events:
+        if await _deliver_event_notification(session, event, notify_fn=notify_fn):
+            delivered_count += 1
+    return delivered_count
 
 
 def list_priority_feed(

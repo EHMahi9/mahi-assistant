@@ -5,17 +5,21 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
 from bs4 import BeautifulSoup
-from sqlmodel import Session, select
+from sqlalchemy import and_, or_
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, col, select
 
 from backend.app.connectors.telegram_bot import telegram_bot
 from backend.app.core.config import get_settings
 from backend.app.core.network import MAX_HTML_BYTES, safe_fetch_bytes
 from backend.app.domains.inbox.service import NotifyFn
-from backend.app.domains.schedule.models import RoutineTemplate
+from backend.app.domains.schedule.models import BlockStatus, RoutineTemplate, ScheduleBlock, utcnow
+from backend.app.domains.schedule.service import _as_utc, _parse_hhmm, _utc_day_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +299,161 @@ async def default_fetch_routine(
     return text
 
 
+def _is_truncated_html_payload(raw_payload: Any) -> bool:
+    """Detect obviously truncated HTML scrapes missing closing structural tags."""
+    if not isinstance(raw_payload, str):
+        return False
+    lowered = raw_payload.lower()
+    if "<html" in lowered and "</html>" not in lowered:
+        return True
+    if "<body" in lowered and "</body>" not in lowered:
+        return True
+    if "<table" in lowered and "</table>" not in lowered:
+        return True
+    return False
+
+
+def _is_partial_scrape(
+    incoming_by_key: dict[tuple[int, str, str], DiuRoutineSlot],
+    active_existing: list[RoutineTemplate],
+) -> bool:
+    """Guard against partial scrapes that would deactivate valid RoutineTemplate rows."""
+    active_count = len(active_existing)
+    if active_count == 0:
+        return False
+
+    incoming_count = len(incoming_by_key)
+    if active_count >= 3 and incoming_count < (active_count + 1) // 2:
+        return True
+
+    active_days = {t.day_of_week for t in active_existing}
+    incoming_days = {s.day_of_week for s in incoming_by_key.values()}
+    if (
+        len(active_days) >= 3
+        and incoming_count < active_count
+        and len(incoming_days) * 2 < len(active_days)
+    ):
+        return True
+
+    return False
+
+
+def _reconcile_future_pending_blocks(
+    session: Session,
+    *,
+    added_templates: list[RoutineTemplate],
+    updated_templates: list[RoutineTemplate],
+    deactivated_templates: list[RoutineTemplate],
+    now_utc: datetime | None = None,
+) -> None:
+    """Reconcile future pending ScheduleBlocks after DIU routine template changes."""
+    settings = get_settings()
+    current_utc = _as_utc(now_utc) if now_utc is not None else utcnow()
+    today_local = current_utc.astimezone(settings.tz).date()
+    today_start_utc, _ = _utc_day_bounds(today_local)
+
+    deactivated_ids = [t.id for t in deactivated_templates if t.id is not None]
+    if deactivated_ids:
+        stale_blocks = session.exec(
+            select(ScheduleBlock).where(
+                col(ScheduleBlock.routine_template_id).in_(deactivated_ids),
+                ScheduleBlock.status == BlockStatus.PENDING.value,
+                ScheduleBlock.scheduled_start >= current_utc,
+            )
+        ).all()
+        for block in stale_blocks:
+            block.status = BlockStatus.SKIPPED.value
+            block.completion_note = "Deactivated by DIU routine sync"
+            block.verified_at = current_utc
+            session.add(block)
+
+    updated_by_id = {t.id: t for t in updated_templates if t.id is not None}
+    if updated_by_id:
+        pending_blocks = session.exec(
+            select(ScheduleBlock).where(
+                col(ScheduleBlock.routine_template_id).in_(list(updated_by_id.keys())),
+                ScheduleBlock.status == BlockStatus.PENDING.value,
+                ScheduleBlock.scheduled_start >= current_utc,
+            )
+        ).all()
+        for block in pending_blocks:
+            assert block.routine_template_id is not None
+            tmpl = updated_by_id.get(block.routine_template_id)
+            if tmpl is None:
+                continue
+            local_day = (
+                block.occurrence_date
+                or _as_utc(block.scheduled_start).astimezone(settings.tz).date()
+            )
+            new_end_utc = datetime.combine(
+                local_day, _parse_hhmm(tmpl.end_time), tzinfo=settings.tz
+            ).astimezone(UTC)
+            block.title = tmpl.title
+            block.category = tmpl.category
+            block.flexible = tmpl.flexible
+            block.priority = tmpl.priority
+            block.scheduled_end = new_end_utc
+            session.add(block)
+
+    if added_templates:
+        existing_future_blocks = session.exec(
+            select(ScheduleBlock).where(
+                ScheduleBlock.routine_template_id.is_not(None),  # type: ignore[union-attr]
+                or_(
+                    ScheduleBlock.occurrence_date >= today_local,  # type: ignore[operator]
+                    and_(
+                        ScheduleBlock.occurrence_date.is_(None),  # type: ignore[union-attr]
+                        ScheduleBlock.scheduled_start >= today_start_utc,
+                    ),
+                ),
+            )
+        ).all()
+        materialized_dates: set[date] = set()
+        existing_pairs: set[tuple[int, date]] = set()
+        for block in existing_future_blocks:
+            local_day = (
+                block.occurrence_date
+                or _as_utc(block.scheduled_start).astimezone(settings.tz).date()
+            )
+            if local_day >= today_local:
+                materialized_dates.add(local_day)
+                if block.routine_template_id is not None:
+                    existing_pairs.add((block.routine_template_id, local_day))
+
+        for target_day in sorted(materialized_dates):
+            for tmpl in added_templates:
+                if tmpl.id is None or tmpl.day_of_week != target_day.weekday():
+                    continue
+                if (tmpl.id, target_day) in existing_pairs:
+                    continue
+                start_utc = datetime.combine(
+                    target_day, _parse_hhmm(tmpl.start_time), tzinfo=settings.tz
+                ).astimezone(UTC)
+                if start_utc < current_utc:
+                    continue
+                end_utc = datetime.combine(
+                    target_day, _parse_hhmm(tmpl.end_time), tzinfo=settings.tz
+                ).astimezone(UTC)
+                new_block = ScheduleBlock(
+                    routine_template_id=tmpl.id,
+                    occurrence_date=target_day,
+                    title=tmpl.title,
+                    category=tmpl.category,
+                    scheduled_start=start_utc,
+                    scheduled_end=end_utc,
+                    status=BlockStatus.PENDING.value,
+                    priority=tmpl.priority,
+                    flexible=tmpl.flexible,
+                )
+                try:
+                    with session.begin_nested():
+                        session.add(new_block)
+                        session.flush()
+                    existing_pairs.add((tmpl.id, target_day))
+                except IntegrityError:
+                    continue
+
+
 async def sync_diu_routine(
     session: Session,
     *,
@@ -313,6 +472,13 @@ async def sync_diu_routine(
         logger.warning("DIU routine fetch failed (%s): %s", settings.DIU_ROUTINE_URL, exc)
         return DiuRoutineSyncResult(skipped_empty_fetch=True)
 
+    if _is_truncated_html_payload(raw_payload):
+        logger.warning(
+            "DIU routine returned truncated HTML for '%s'; skipping sync to preserve templates.",
+            section_key,
+        )
+        return DiuRoutineSyncResult(skipped_empty_fetch=True)
+
     incoming_slots = parse_diu_routine_payload(raw_payload)
     # Empty-fetch guard: never deactivate existing templates when 0 slots are returned
     if not incoming_slots:
@@ -323,41 +489,71 @@ async def sync_diu_routine(
         return DiuRoutineSyncResult(skipped_empty_fetch=True)
 
     existing_stmt = select(RoutineTemplate).where(
-        RoutineTemplate.is_active == True,  # noqa: E712
         RoutineTemplate.course_or_tag.is_not(None),  # type: ignore[union-attr]
         RoutineTemplate.course_or_tag.startswith("DIU:"),  # type: ignore[union-attr]
     )
-    existing_templates = list(session.exec(existing_stmt).all())
-    existing_by_key: dict[tuple[int, str, str], RoutineTemplate] = {
-        (t.day_of_week, t.start_time, t.course_or_tag or ""): t
-        for t in existing_templates
-    }
+    all_existing_templates = list(session.exec(existing_stmt).all())
+    active_existing_templates = [t for t in all_existing_templates if t.is_active]
+
+    existing_by_key: dict[tuple[int, str, str], RoutineTemplate] = {}
+    for tmpl in all_existing_templates:
+        key = (tmpl.day_of_week, tmpl.start_time, tmpl.course_or_tag or "")
+        if key not in existing_by_key or tmpl.is_active:
+            existing_by_key[key] = tmpl
 
     incoming_by_key: dict[tuple[int, str, str], DiuRoutineSlot] = {}
     for slot in incoming_slots:
         key = (slot.day_of_week, slot.start_time, slot.course_tag)
         incoming_by_key[key] = slot
 
+    if _is_partial_scrape(incoming_by_key, active_existing_templates):
+        logger.warning(
+            "DIU routine completeness guard triggered for '%s' (incoming=%d, active=%d); "
+            "skipping sync to avoid deactivating valid templates.",
+            section_key,
+            len(incoming_by_key),
+            len(active_existing_templates),
+        )
+        return DiuRoutineSyncResult(skipped_empty_fetch=True)
+
     result = DiuRoutineSyncResult()
     change_lines: list[str] = []
+    added_templates: list[RoutineTemplate] = []
+    updated_templates: list[RoutineTemplate] = []
+    deactivated_templates: list[RoutineTemplate] = []
 
     for key, slot in incoming_by_key.items():
         existing = existing_by_key.get(key)
         if existing is None:
-            session.add(
-                RoutineTemplate(
-                    title=slot.title,
-                    course_or_tag=slot.course_tag,
-                    day_of_week=slot.day_of_week,
-                    start_time=slot.start_time,
-                    end_time=slot.end_time,
-                    location=slot.location,
-                    category="academic",
-                    flexible=False,
-                    priority=4,
-                    is_active=True,
-                )
+            new_tmpl = RoutineTemplate(
+                title=slot.title,
+                course_or_tag=slot.course_tag,
+                day_of_week=slot.day_of_week,
+                start_time=slot.start_time,
+                end_time=slot.end_time,
+                location=slot.location,
+                category="academic",
+                flexible=False,
+                priority=4,
+                is_active=True,
             )
+            session.add(new_tmpl)
+            added_templates.append(new_tmpl)
+            result.added += 1
+            room_label = f" ({slot.location})" if slot.location else ""
+            change_lines.append(
+                f"+ Added {slot.title} [{slot.start_time}-{slot.end_time}]{room_label}"
+            )
+            continue
+
+        if not existing.is_active:
+            existing.is_active = True
+            existing.title = slot.title
+            existing.end_time = slot.end_time
+            existing.location = slot.location
+            existing.flexible = False
+            session.add(existing)
+            added_templates.append(existing)
             result.added += 1
             room_label = f" ({slot.location})" if slot.location else ""
             change_lines.append(
@@ -380,21 +576,30 @@ async def sync_diu_routine(
 
         if diffs:
             session.add(existing)
+            updated_templates.append(existing)
             result.updated += 1
             change_lines.append(f"~ Updated {slot.title}: {', '.join(diffs)}")
         else:
             result.unchanged += 1
 
     for key, existing in existing_by_key.items():
-        if key not in incoming_by_key:
+        if existing.is_active and key not in incoming_by_key:
             existing.is_active = False
             session.add(existing)
+            deactivated_templates.append(existing)
             result.deactivated += 1
             change_lines.append(
                 f"- Deactivated {existing.title} [{existing.start_time}-{existing.end_time}]"
             )
 
     if result.added or result.updated or result.deactivated:
+        session.flush()
+        _reconcile_future_pending_blocks(
+            session,
+            added_templates=added_templates,
+            updated_templates=updated_templates,
+            deactivated_templates=deactivated_templates,
+        )
         session.commit()
         summary_msg = (
             f"[DIU Routine Sync | {settings.DIU_BATCH}-{settings.DIU_SECTION}] "
@@ -402,8 +607,8 @@ async def sync_diu_routine(
             + "\n".join(change_lines[:10])
         )
         try:
-            await notifier(summary_msg)
-            result.notified = True
+            sent = await notifier(summary_msg)
+            result.notified = sent is not False
         except Exception as exc:
             logger.warning("Failed sending DIU routine Telegram alert: %s", exc)
 

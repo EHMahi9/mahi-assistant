@@ -1,19 +1,25 @@
 import hashlib
+import hmac
 import json
+import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from backend.app.connectors.application_runner import (
     ApplicationRunResult,
     EmailDispatcher,
     PlaywrightRunner,
+    is_email_application_mode,
+    resolve_effective_recipient_email,
     run_assisted_application,
     validate_application_target,
+    validate_email_dispatcher_ready,
 )
 from backend.app.connectors.telegram_bot import telegram_bot
 from backend.app.core.config import get_settings
@@ -42,7 +48,91 @@ from backend.app.domains.jobs.pdf_exporter import PdfExportResult, export_resume
 from backend.app.domains.jobs.schemas import JobIngestRequest, UserProfileUpsert
 from backend.app.domains.skills.models import SkillNode
 
-JobNotifyFn = Callable[[int, str], Awaitable[None]]
+logger = logging.getLogger(__name__)
+
+JobNotifyFn = Callable[[int, str], Awaitable[bool | None]]
+
+ALLOWED_JOB_TRANSITIONS: dict[JobPipelineStatus, frozenset[JobPipelineStatus]] = {
+    JobPipelineStatus.NEW: frozenset(
+        {
+            JobPipelineStatus.NEW,
+            JobPipelineStatus.NOTIFIED,
+            JobPipelineStatus.APPROVED,
+            JobPipelineStatus.PACKET_READY,
+            JobPipelineStatus.IGNORED,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.NOTIFIED: frozenset(
+        {
+            JobPipelineStatus.NOTIFIED,
+            JobPipelineStatus.APPROVED,
+            JobPipelineStatus.PACKET_READY,
+            JobPipelineStatus.IGNORED,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.APPROVED: frozenset(
+        {
+            JobPipelineStatus.APPROVED,
+            JobPipelineStatus.PACKET_READY,
+            JobPipelineStatus.APPLIED,
+            JobPipelineStatus.IGNORED,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.PACKET_READY: frozenset(
+        {
+            JobPipelineStatus.PACKET_READY,
+            JobPipelineStatus.APPLIED,
+            JobPipelineStatus.IGNORED,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.APPLIED: frozenset(
+        {
+            JobPipelineStatus.APPLIED,
+            JobPipelineStatus.INTERVIEW,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.INTERVIEW: frozenset(
+        {
+            JobPipelineStatus.INTERVIEW,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.IGNORED: frozenset(
+        {
+            JobPipelineStatus.IGNORED,
+            JobPipelineStatus.NEW,
+            JobPipelineStatus.NOTIFIED,
+            JobPipelineStatus.APPROVED,
+            JobPipelineStatus.PACKET_READY,
+            JobPipelineStatus.REJECTED,
+        }
+    ),
+    JobPipelineStatus.REJECTED: frozenset(
+        {
+            JobPipelineStatus.REJECTED,
+            JobPipelineStatus.NEW,
+            JobPipelineStatus.PACKET_READY,
+        }
+    ),
+}
+
+_POST_APPLICATION_STATUSES = frozenset(
+    {
+        JobPipelineStatus.APPLIED.value,
+        JobPipelineStatus.INTERVIEW.value,
+    }
+)
+_DISMISSED_STATUSES = frozenset(
+    {
+        JobPipelineStatus.IGNORED.value,
+        JobPipelineStatus.REJECTED.value,
+    }
+)
 
 
 def upsert_profile(session: Session, payload: UserProfileUpsert) -> UserProfile:
@@ -136,11 +226,16 @@ async def ingest_job_listing(
     if match_result.should_notify_remote and job.id is not None:
         alert_text = _format_remote_job_alert(job, match_result.missing_skills)
         sender = notify_fn if notify_fn is not None else telegram_bot.send_job_alert
-        await sender(job.id, alert_text)
-        job.pipeline_status = JobPipelineStatus.NOTIFIED.value
-        session.add(job)
-        session.commit()
-        session.refresh(job)
+        try:
+            sent = await sender(job.id, alert_text)
+        except Exception as exc:
+            logger.warning("Remote job alert failed for job %s: %s", job.id, exc)
+            sent = False
+        if sent is not False:
+            job.pipeline_status = JobPipelineStatus.NOTIFIED.value
+            session.add(job)
+            session.commit()
+            session.refresh(job)
 
     return job
 
@@ -181,10 +276,17 @@ def approve_job_and_generate_packet(
     if job is None:
         raise LookupError(f"JobListing {job_id} not found")
 
+    if job.pipeline_status in _DISMISSED_STATUSES:
+        raise ValueError(
+            f"Cannot approve JobListing {job_id} while status is '{job.pipeline_status}'."
+        )
+
     existing_packet = session.exec(
         select(ApplicationPacket).where(ApplicationPacket.job_listing_id == job_id)
     ).first()
     if existing_packet is not None:
+        if job.pipeline_status in _POST_APPLICATION_STATUSES:
+            return existing_packet
         if job.pipeline_status != JobPipelineStatus.PACKET_READY.value:
             job.pipeline_status = JobPipelineStatus.PACKET_READY.value
             session.add(job)
@@ -192,14 +294,14 @@ def approve_job_and_generate_packet(
             session.refresh(existing_packet)
         return existing_packet
 
+    if job.pipeline_status in _POST_APPLICATION_STATUSES:
+        raise ValueError(
+            f"JobListing {job_id} is already '{job.pipeline_status}' and cannot be re-approved."
+        )
+
     profile = session.exec(select(UserProfile)).first()
     if profile is None:
         raise ValueError("UserProfile must be configured before generating an application packet.")
-
-    job.pipeline_status = JobPipelineStatus.APPROVED.value
-    session.add(job)
-    session.commit()
-    session.refresh(job)
 
     active_generator = generator if generator is not None else GeminiPacketGenerator()
     generated = active_generator.generate(profile, job)
@@ -215,7 +317,16 @@ def approve_job_and_generate_packet(
     job.pipeline_status = JobPipelineStatus.PACKET_READY.value
     session.add(packet)
     session.add(job)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raced_packet = session.exec(
+            select(ApplicationPacket).where(ApplicationPacket.job_listing_id == job_id)
+        ).first()
+        if raced_packet is not None:
+            return raced_packet
+        raise
     session.refresh(packet)
     return packet
 
@@ -239,10 +350,28 @@ def update_pipeline_status(
     job_id: int,
     new_status: JobPipelineStatus,
 ) -> JobListing:
-    """Update a job listing's pipeline status."""
+    """Update a job listing's pipeline status with explicit state transition guards."""
     job = session.get(JobListing, job_id)
     if job is None:
         raise LookupError(f"JobListing {job_id} not found")
+
+    current_status = JobPipelineStatus(job.pipeline_status)
+    allowed_targets = ALLOWED_JOB_TRANSITIONS[current_status]
+    if new_status not in allowed_targets:
+        raise ValueError(
+            f"Invalid job pipeline status transition from '{current_status.value}' "
+            f"to '{new_status.value}'."
+        )
+
+    if new_status == JobPipelineStatus.PACKET_READY:
+        packet = session.exec(
+            select(ApplicationPacket).where(ApplicationPacket.job_listing_id == job_id)
+        ).first()
+        if packet is None:
+            raise ValueError(
+                f"Cannot transition JobListing {job_id} to 'packet_ready' "
+                "without an ApplicationPacket."
+            )
 
     job.pipeline_status = new_status.value
     session.add(job)
@@ -273,13 +402,56 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _normalize_bound_email(recipient_email: str | None) -> str | None:
+    """Normalize an optional recipient email for approval binding comparisons."""
+    if recipient_email is None:
+        return None
+    cleaned = recipient_email.strip().lower()
+    return cleaned or None
+
+
+def _normalize_bound_subject(subject: str | None) -> str | None:
+    """Normalize an optional email subject for approval binding comparisons."""
+    if subject is None:
+        return None
+    cleaned = subject.strip()
+    return cleaned or None
+
+
+def _compute_approval_context_hash(
+    job: JobListing,
+    packet: ApplicationPacket,
+    action: str,
+) -> str:
+    """Compute a deterministic digest binding an approval to job URL and packet contents."""
+    payload = {
+        "job_id": job.id,
+        "packet_id": packet.id,
+        "action": action,
+        "url": job.url.strip(),
+        "resume_sha256": hashlib.sha256(
+            (packet.tailored_resume_md or "").encode("utf-8")
+        ).hexdigest(),
+        "cover_sha256": hashlib.sha256(
+            (packet.cover_letter_text or "").encode("utf-8")
+        ).hexdigest(),
+        "answers_sha256": hashlib.sha256(
+            (packet.screening_answers_json or "{}").encode("utf-8")
+        ).hexdigest(),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def issue_job_action_approval(
     session: Session,
     job_id: int,
     *,
     action: str = "apply",
+    recipient_email: str | None = None,
+    email_subject: str | None = None,
 ) -> tuple[JobActionApproval, str]:
-    """Mint a single-use server-side approval record bound to (job_id, packet, action)."""
+    """Mint a single-use server-side approval record bound to (job_id, packet, action, context)."""
     job = session.get(JobListing, job_id)
     if job is None:
         raise LookupError(f"JobListing {job_id} not found")
@@ -290,15 +462,38 @@ def issue_job_action_approval(
     if packet is None or packet.id is None:
         raise LookupError(f"ApplicationPacket for JobListing {job_id} not found")
 
+    if job.pipeline_status in _POST_APPLICATION_STATUSES or job.dispatched_at is not None:
+        raise JobApprovalConflictError(
+            f"JobListing {job_id} is already '{job.pipeline_status}' or dispatched; "
+            "duplicate application approvals are blocked."
+        )
+
     if job.pipeline_status not in _APPLICABLE_STATUSES:
         raise ValueError(
             f"JobListing {job_id} has status '{job.pipeline_status}' and cannot be approved for "
             "application; status must be 'packet_ready' or 'approved'."
         )
 
+    bound_email = _normalize_bound_email(recipient_email)
+    bound_subject = _normalize_bound_subject(email_subject)
+    if bound_email is not None:
+        validate_application_target(job_url=job.url, recipient_email=bound_email)
+
     profile = session.exec(select(UserProfile)).first()
     if profile is None:
         raise ValueError("UserProfile must be configured before issuing an application approval.")
+
+    # Revoke any previously minted unused approvals for this (job_id, action).
+    session.execute(
+        update(JobActionApproval)
+        .where(
+            JobActionApproval.job_listing_id == job_id,  # type: ignore[arg-type]
+            JobActionApproval.action == action,  # type: ignore[arg-type]
+            JobActionApproval.used_at.is_(None),  # type: ignore[union-attr]
+            JobActionApproval.revoked.is_(False),  # type: ignore[attr-defined]
+        )
+        .values(revoked=True)
+    )
 
     settings = get_settings()
     raw_token = secrets.token_urlsafe(32)
@@ -310,6 +505,9 @@ def issue_job_action_approval(
         application_packet_id=packet.id,
         action=action,
         token_hash=_hash_approval_token(raw_token),
+        context_hash=_compute_approval_context_hash(job, packet, action),
+        bound_recipient_email=bound_email,
+        bound_subject=bound_subject,
         issued_at=now,
         expires_at=expires_at,
     )
@@ -322,13 +520,16 @@ def issue_job_action_approval(
 def _verify_job_action_approval(
     session: Session,
     *,
-    job_id: int,
-    packet_id: int,
+    job: JobListing,
+    packet: ApplicationPacket,
     action: str,
     approval_token: str | None,
+    recipient_email: str | None,
+    email_subject: str | None,
     trust_level: TrustLevel,
 ) -> JobActionApproval:
-    """Validate a server-issued approval token against (job_id, packet_id, action)."""
+    """Validate a server-issued approval token against job, packet, action, and target context."""
+    assert job.id is not None and packet.id is not None
     cleaned_token = (approval_token or "").strip()
     if not cleaned_token:
         raise FirewallPolicyError(
@@ -354,8 +555,8 @@ def _verify_job_action_approval(
         )
 
     if (
-        record.job_listing_id != job_id
-        or record.application_packet_id != packet_id
+        record.job_listing_id != job.id
+        or record.application_packet_id != packet.id
         or record.action != action
     ):
         raise FirewallPolicyError(
@@ -365,6 +566,42 @@ def _verify_job_action_approval(
             trust_level=trust_level,
             reason="Approval token mismatch.",
         )
+
+    if record.context_hash is not None:
+        expected_context = _compute_approval_context_hash(job, packet, action)
+        if not hmac.compare_digest(record.context_hash, expected_context):
+            raise FirewallPolicyError(
+                "Zero-Trust Action Firewall blocked external side effect: "
+                "approval token context mismatch (job target or packet modified).",
+                action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+                trust_level=trust_level,
+                reason="Approval context mismatch.",
+            )
+
+    if record.bound_recipient_email is not None:
+        actual_email = resolve_effective_recipient_email(
+            job_url=job.url,
+            recipient_email=recipient_email,
+        )
+        if actual_email != record.bound_recipient_email:
+            raise FirewallPolicyError(
+                "Zero-Trust Action Firewall blocked external side effect: "
+                "approval token is bound to a different recipient_email.",
+                action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+                trust_level=trust_level,
+                reason="Approval recipient_email mismatch.",
+            )
+
+    if record.bound_subject is not None:
+        actual_subject = _normalize_bound_subject(email_subject)
+        if actual_subject != record.bound_subject:
+            raise FirewallPolicyError(
+                "Zero-Trust Action Firewall blocked external side effect: "
+                "approval token is bound to a different subject.",
+                action_tier=ActionTier.EXTERNAL_SIDE_EFFECT,
+                trust_level=trust_level,
+                reason="Approval subject mismatch.",
+            )
 
     if record.revoked or record.used_at is not None:
         raise JobApprovalConflictError(
@@ -439,6 +676,11 @@ async def apply_to_job(
     if packet is None or packet.id is None:
         raise LookupError(f"ApplicationPacket for JobListing {job_id} not found")
 
+    if job.pipeline_status in _POST_APPLICATION_STATUSES or job.dispatched_at is not None:
+        raise JobApprovalConflictError(
+            f"JobListing {job_id} has already been applied or dispatched; duplicate send blocked."
+        )
+
     if job.pipeline_status not in _APPLICABLE_STATUSES:
         raise ValueError(
             f"JobListing {job_id} has status '{job.pipeline_status}' and cannot run assisted "
@@ -470,10 +712,12 @@ async def apply_to_job(
     if requires_token or (approval_token is not None and approval_token.strip()):
         approval_record = _verify_job_action_approval(
             session,
-            job_id=job_id,
-            packet_id=packet.id,
+            job=job,
+            packet=packet,
             action="apply",
             approval_token=approval_token,
+            recipient_email=recipient_email,
+            email_subject=email_subject,
             trust_level=trust_level,
         )
 
@@ -489,15 +733,40 @@ async def apply_to_job(
 
     validate_application_target(job_url=job.url, recipient_email=recipient_email)
 
-    if approval_record is not None:
-        assert approval_record.id is not None
-        _consume_job_action_approval(session, approval_record.id)
+    will_send_email = (
+        is_email_application_mode(job_url=job.url, recipient_email=recipient_email)
+        and settings.ALLOW_GMAIL_AUTO_SEND
+    )
+    if will_send_email:
+        validate_email_dispatcher_ready(email_dispatcher)
 
     pdf_result = export_resume_markdown_to_pdf(
         job_id=job_id,
         resume_md=packet.tailored_resume_md,
         exports_dir=exports_dir,
     )
+
+    if approval_record is not None:
+        assert approval_record.id is not None
+        _consume_job_action_approval(session, approval_record.id)
+
+    if will_send_email:
+        claim_stmt = (
+            update(JobListing)
+            .where(
+                JobListing.id == job_id,  # type: ignore[arg-type]
+                JobListing.dispatched_at.is_(None),  # type: ignore[union-attr]
+                col(JobListing.pipeline_status).in_(list(_APPLICABLE_STATUSES)),
+            )
+            .values(dispatched_at=utcnow())
+        )
+        claim_result = session.execute(claim_stmt)
+        session.commit()
+        if getattr(claim_result, "rowcount", 0) != 1:
+            raise JobApprovalConflictError(
+                f"JobListing {job_id} has already been claimed or applied; duplicate send blocked."
+            )
+        session.refresh(job)
 
     run_result = await run_assisted_application(
         job=job,
@@ -508,10 +777,13 @@ async def apply_to_job(
         email_subject=email_subject,
         playwright_runner=playwright_runner,
         email_dispatcher=email_dispatcher,
+        allow_preclaimed=will_send_email,
     )
 
     if run_result.submitted:
         job.pipeline_status = JobPipelineStatus.APPLIED.value
+        if run_result.filled_fields.get("gmail_message_id"):
+            job.dispatch_message_id = run_result.filled_fields["gmail_message_id"][:200]
         session.add(job)
         session.commit()
         session.refresh(job)

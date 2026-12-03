@@ -6,6 +6,7 @@ from sqlmodel import Session
 from backend.app.core.auth import require_owner_auth
 from backend.app.core.database import get_session
 from backend.app.domains.schedule.schemas import ScheduleBlockRead
+from backend.app.domains.schedule.service import NoOpenStudyWindowError
 from backend.app.domains.skills import service
 from backend.app.domains.skills.models import SkillDomain, SkillStatus
 from backend.app.domains.skills.schemas import (
@@ -105,10 +106,13 @@ def schedule_skill_block(
     session: SessionDep,
 ) -> ScheduleBlockRead:
     """Schedule a flexible study block for a leveraged skill in an open window."""
-    block = service.schedule_skill_study_block(
-        session,
-        skill_name=payload.skill_name,
-        duration_minutes=payload.duration_minutes,
-        start_at=payload.start_at,
-    )
+    try:
+        block = service.schedule_skill_study_block(
+            session,
+            skill_name=payload.skill_name,
+            duration_minutes=payload.duration_minutes,
+            start_at=payload.start_at,
+        )
+    except NoOpenStudyWindowError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return ScheduleBlockRead.model_validate(block)

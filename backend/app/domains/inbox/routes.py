@@ -88,6 +88,7 @@ async def sync_connectors(session: SessionDep) -> SyncSummary:
     gmail_count = await sync_all_gmail_accounts(session)
     telegram_count = await sync_telegram_watched_chats(session)
     diu_count = await sync_diu_notices(session)
+    await service.retry_pending_notifications(session)
     return SyncSummary(
         gmail_ingested=gmail_count,
         telegram_ingested=telegram_count,

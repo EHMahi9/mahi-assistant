@@ -213,34 +213,37 @@ class TelegramBotService:
         await self._app.shutdown()
         self._app = None
 
-    async def send_message(self, text: str) -> None:
-        """Send a plain text message to the configured owner chat."""
+    async def send_message(self, text: str) -> bool:
+        """Send a plain text message to the configured owner chat. Return True if sent."""
         settings = get_settings()
         if self._app is None or settings.TELEGRAM_OWNER_CHAT_ID is None:
-            return
+            return False
         await self._app.bot.send_message(chat_id=settings.TELEGRAM_OWNER_CHAT_ID, text=text)
+        return True
 
-    async def send_post_task_checkin(self, block_id: int, text: str) -> None:
+    async def send_post_task_checkin(self, block_id: int, text: str) -> bool:
         """Send a post-task check-in message with [Done], [Missed], [Shift +1h] buttons."""
         settings = get_settings()
         if self._app is None or settings.TELEGRAM_OWNER_CHAT_ID is None:
-            return
+            return False
         await self._app.bot.send_message(
             chat_id=settings.TELEGRAM_OWNER_CHAT_ID,
             text=text,
             reply_markup=build_post_task_keyboard(block_id),
         )
+        return True
 
-    async def send_job_alert(self, job_id: int, text: str) -> None:
+    async def send_job_alert(self, job_id: int, text: str) -> bool:
         """Send a remote-first job match alert with [Approve] and [Ignore] buttons."""
         settings = get_settings()
         if self._app is None or settings.TELEGRAM_OWNER_CHAT_ID is None:
-            return
+            return False
         await self._app.bot.send_message(
             chat_id=settings.TELEGRAM_OWNER_CHAT_ID,
             text=text,
             reply_markup=build_job_alert_keyboard(job_id),
         )
+        return True
 
     async def _on_text(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         if update.effective_chat is None or update.message is None or not update.message.text:

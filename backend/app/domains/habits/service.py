@@ -1,7 +1,9 @@
+import json
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 from backend.app.core.config import get_settings
@@ -21,6 +23,10 @@ from backend.app.domains.schedule.service import (
     _local_today,
     _utc_day_bounds,
 )
+
+
+class CheckInAlreadyRespondedError(Exception):
+    """Raised when a different reply is submitted for an already-responded check-in prompt."""
 
 
 def find_overdue_blocks_needing_checkin(
@@ -130,27 +136,97 @@ def mark_checkin_responded(
     return prompt
 
 
+def _load_existing_checkin_logs(
+    session: Session,
+    checkin_id: int,
+) -> tuple[list[FoodLog], list[ActivityLog]]:
+    """Fetch existing FoodLog and ActivityLog rows recorded for a check-in prompt."""
+    foods = list(
+        session.exec(
+            select(FoodLog)
+            .where(FoodLog.checkin_id == checkin_id)
+            .order_by(FoodLog.id)
+        ).all()
+    )
+    activities = list(
+        session.exec(
+            select(ActivityLog)
+            .where(ActivityLog.checkin_id == checkin_id)
+            .order_by(ActivityLog.id)
+        ).all()
+    )
+    return foods, activities
+
+
+def _extract_existing_next_action(
+    prompt: CheckInPrompt,
+    activities: list[ActivityLog],
+) -> str:
+    """Recover recommended_next_action from a previously responded CheckInPrompt."""
+    if prompt.parsed_payload_json:
+        try:
+            payload = json.loads(prompt.parsed_payload_json)
+            if isinstance(payload, dict) and payload.get("recommended_next_action"):
+                return str(payload["recommended_next_action"])
+        except json.JSONDecodeError:
+            pass
+    for act in activities:
+        if act.recommended_next_action:
+            return act.recommended_next_action
+    return "Check-in already recorded."
+
+
 def process_checkin_reply(
     session: Session,
     checkin_id: int,
     raw_response: str,
     parser: CheckInParser | None = None,
 ) -> tuple[CheckInPrompt, list[FoodLog], list[ActivityLog], str]:
-    """Parse a natural-language check-in reply and persist FoodLog and ActivityLog rows."""
+    """Idempotently parse a check-in reply and persist FoodLog/ActivityLog rows."""
     prompt = session.get(CheckInPrompt, checkin_id)
     if prompt is None:
         raise LookupError(f"CheckInPrompt {checkin_id} not found")
+
+    normalized_response = raw_response.strip()
+    if prompt.responded_at is not None:
+        if (prompt.raw_response or "").strip() == normalized_response:
+            existing_foods, existing_activities = _load_existing_checkin_logs(session, checkin_id)
+            next_action = _extract_existing_next_action(prompt, existing_activities)
+            return prompt, existing_foods, existing_activities, next_action
+        raise CheckInAlreadyRespondedError(
+            f"CheckInPrompt {checkin_id} has already been responded to."
+        )
 
     settings = get_settings()
     active_parser = parser or get_checkin_parser()
     now_local = datetime.now(settings.tz)
     parsed = active_parser.parse(raw_response, now_local)
     now_utc = utcnow()
+    parsed_json = parsed.model_dump_json()
 
-    prompt.raw_response = raw_response
-    prompt.responded_at = now_utc
-    prompt.parsed_payload_json = parsed.model_dump_json()
-    session.add(prompt)
+    claim_stmt = (
+        update(CheckInPrompt)
+        .where(
+            CheckInPrompt.id == checkin_id,  # type: ignore[arg-type]
+            CheckInPrompt.responded_at.is_(None),  # type: ignore[union-attr]
+        )
+        .values(
+            raw_response=raw_response,
+            responded_at=now_utc,
+            parsed_payload_json=parsed_json,
+        )
+    )
+    claim_result = session.execute(claim_stmt)
+    if getattr(claim_result, "rowcount", 0) != 1:
+        session.rollback()
+        refreshed = session.get(CheckInPrompt, checkin_id)
+        if refreshed is not None and (refreshed.raw_response or "").strip() == normalized_response:
+            existing_foods, existing_activities = _load_existing_checkin_logs(session, checkin_id)
+            next_action = _extract_existing_next_action(refreshed, existing_activities)
+            return refreshed, existing_foods, existing_activities, next_action
+        raise CheckInAlreadyRespondedError(
+            f"CheckInPrompt {checkin_id} has already been responded to."
+        )
 
     created_foods: list[FoodLog] = []
     for meal in parsed.meals:

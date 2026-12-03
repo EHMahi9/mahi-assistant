@@ -163,6 +163,8 @@ class JobActionApprovalRequest(BaseModel):
     """Request to mint a server-side single-use approval token for a job action."""
 
     action: Literal["apply"] = "apply"
+    recipient_email: str | None = Field(default=None, max_length=320)
+    subject: str | None = Field(default=None, max_length=300)
 
 
 class JobActionApprovalRead(BaseModel):

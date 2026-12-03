@@ -1,5 +1,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 
+from sqlalchemy import and_, or_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from backend.app.core.config import get_settings
@@ -81,18 +83,115 @@ def get_day_blocks(session: Session, target_date: date | None = None) -> list[Sc
     return list(session.exec(stmt).all())
 
 
+def _get_overlapping_blocks(
+    session: Session,
+    start_utc: datetime,
+    end_utc: datetime,
+) -> list[ScheduleBlock]:
+    """Return all schedule blocks overlapping [start_utc, end_utc), ordered by start."""
+    stmt = (
+        select(ScheduleBlock)
+        .where(
+            ScheduleBlock.scheduled_end > start_utc,
+            ScheduleBlock.scheduled_start < end_utc,
+        )
+        .order_by(ScheduleBlock.scheduled_start, ScheduleBlock.id)
+    )
+    return list(session.exec(stmt).all())
+
+
+def _get_legacy_shifted_template_ids_for_day(
+    session: Session,
+    day_start_utc: datetime,
+    day_end_utc: datetime,
+) -> dict[int, ScheduleBlock]:
+    """Find legacy (occurrence_date=None) template blocks whose earliest shift was from this day."""
+    legacy_blocks = list(
+        session.exec(
+            select(ScheduleBlock).where(
+                ScheduleBlock.routine_template_id.is_not(None),  # type: ignore[union-attr]
+                ScheduleBlock.occurrence_date.is_(None),  # type: ignore[union-attr]
+            )
+        ).all()
+    )
+    matched: dict[int, ScheduleBlock] = {}
+    for block in legacy_blocks:
+        if block.id is None or block.routine_template_id is None:
+            continue
+        earliest_adj = session.exec(
+            select(ScheduleAdjustment)
+            .where(ScheduleAdjustment.schedule_block_id == block.id)
+            .order_by(ScheduleAdjustment.created_at, ScheduleAdjustment.id)
+        ).first()
+        if earliest_adj is None:
+            continue
+        orig_start = _as_utc(earliest_adj.old_start)
+        if day_start_utc <= orig_start < day_end_utc:
+            matched[block.routine_template_id] = block
+    return matched
+
+
+def _infer_legacy_occurrence_date(session: Session, block: ScheduleBlock) -> date:
+    """Infer original local occurrence_date for a legacy template-backed ScheduleBlock."""
+    if block.occurrence_date is not None:
+        return block.occurrence_date
+    settings = get_settings()
+    if block.id is not None:
+        earliest_adj = session.exec(
+            select(ScheduleAdjustment)
+            .where(ScheduleAdjustment.schedule_block_id == block.id)
+            .order_by(ScheduleAdjustment.created_at, ScheduleAdjustment.id)
+        ).first()
+        if earliest_adj is not None:
+            return _as_utc(earliest_adj.old_start).astimezone(settings.tz).date()
+    return _as_utc(block.scheduled_start).astimezone(settings.tz).date()
+
+
+def _backfill_block_occurrence_date_if_missing(
+    session: Session,
+    block: ScheduleBlock,
+) -> None:
+    """Populate occurrence_date on a legacy template block if no duplicate row owns that date."""
+    if block.routine_template_id is None or block.occurrence_date is not None:
+        return
+    inferred_day = _infer_legacy_occurrence_date(session, block)
+    conflict = session.exec(
+        select(ScheduleBlock.id).where(
+            ScheduleBlock.routine_template_id == block.routine_template_id,
+            ScheduleBlock.occurrence_date == inferred_day,
+            ScheduleBlock.id != block.id,
+        )
+    ).first()
+    if conflict is None:
+        block.occurrence_date = inferred_day
+        session.add(block)
+
+
+def _get_day_materialized_template_ids(session: Session, day: date) -> set[int]:
+    """Return routine_template_ids already materialized for day (including legacy/shifted rows)."""
+    day_start_utc, day_end_utc = _utc_day_bounds(day)
+    existing_stmt = select(ScheduleBlock.routine_template_id).where(
+        ScheduleBlock.routine_template_id.is_not(None),  # type: ignore[union-attr]
+        or_(
+            ScheduleBlock.occurrence_date == day,
+            and_(
+                ScheduleBlock.occurrence_date.is_(None),  # type: ignore[union-attr]
+                ScheduleBlock.scheduled_start >= day_start_utc,
+                ScheduleBlock.scheduled_start < day_end_utc,
+            ),
+        ),
+    )
+    template_ids = {tid for tid in session.exec(existing_stmt).all() if tid is not None}
+    legacy_shifted = _get_legacy_shifted_template_ids_for_day(session, day_start_utc, day_end_utc)
+    template_ids.update(legacy_shifted.keys())
+    return template_ids
+
+
 def materialize_day(session: Session, target_date: date | None = None) -> list[ScheduleBlock]:
     """Idempotently materialize active RoutineTemplates for target_date into UTC blocks."""
     day = target_date or _local_today()
     settings = get_settings()
-    day_start_utc, day_end_utc = _utc_day_bounds(day)
-
-    existing_stmt = select(ScheduleBlock.routine_template_id).where(
-        ScheduleBlock.scheduled_start >= day_start_utc,
-        ScheduleBlock.scheduled_start < day_end_utc,
-        ScheduleBlock.routine_template_id.is_not(None),  # type: ignore[union-attr]
-    )
-    existing_template_ids = set(session.exec(existing_stmt).all())
+    existing_template_ids = _get_day_materialized_template_ids(session, day)
 
     templates_stmt = (
         select(RoutineTemplate)
@@ -112,6 +211,7 @@ def materialize_day(session: Session, target_date: date | None = None) -> list[S
         end_local = datetime.combine(day, _parse_hhmm(tmpl.end_time), tzinfo=settings.tz)
         block = ScheduleBlock(
             routine_template_id=tmpl.id,
+            occurrence_date=day,
             title=tmpl.title,
             category=tmpl.category,
             scheduled_start=start_local.astimezone(UTC),
@@ -120,8 +220,14 @@ def materialize_day(session: Session, target_date: date | None = None) -> list[S
             priority=tmpl.priority,
             flexible=tmpl.flexible,
         )
-        session.add(block)
-        created = True
+        try:
+            with session.begin_nested():
+                session.add(block)
+                session.flush()
+            created = True
+        except IntegrityError:
+            # Concurrent materialization already inserted this (routine_template_id, day).
+            continue
 
     if created:
         session.commit()
@@ -149,16 +255,71 @@ def update_block_status(
     return block
 
 
+_CASCADEABLE_STATUSES = frozenset({
+    BlockStatus.PENDING.value,
+    BlockStatus.RESCHEDULED.value,
+})
+_IMMOVABLE_FLEXIBLE_STATUSES = frozenset({
+    BlockStatus.COMPLETED.value,
+    BlockStatus.IN_PROGRESS.value,
+})
+_NON_BLOCKING_STATUSES = frozenset({
+    BlockStatus.SKIPPED.value,
+    BlockStatus.MISSED.value,
+})
+
+
+class NoOpenStudyWindowError(ValueError):
+    """Raised when no collision-free open study window is found in the search horizon."""
+
+
+def _merge_intervals(
+    intervals: list[tuple[datetime, datetime]],
+) -> list[tuple[datetime, datetime]]:
+    """Merge overlapping or adjacent [start, end) intervals."""
+    if not intervals:
+        return []
+    sorted_intervals = sorted(intervals, key=lambda pair: (pair[0], pair[1]))
+    merged: list[tuple[datetime, datetime]] = [sorted_intervals[0]]
+    for start, end in sorted_intervals[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _intervals_overlap(
+    start_a: datetime,
+    end_a: datetime,
+    start_b: datetime,
+    end_b: datetime,
+) -> bool:
+    """Return True if two half-open UTC intervals [start, end) overlap."""
+    return _as_utc(start_a) < _as_utc(end_b) and _as_utc(end_a) > _as_utc(start_b)
+
+
+def _has_interval_overlap(
+    start: datetime,
+    end: datetime,
+    occupied: list[tuple[datetime, datetime]],
+) -> bool:
+    """Return True if [start, end) overlaps any interval in occupied."""
+    return any(_intervals_overlap(start, end, occ_s, occ_e) for occ_s, occ_e in occupied)
+
+
 def _resolve_non_overlapping_slot(
     start: datetime,
     duration: timedelta,
     occupied: list[tuple[datetime, datetime]],
 ) -> tuple[datetime, datetime]:
     """Advance start past any colliding occupied interval while preserving duration."""
-    candidate_start = start
-    for occ_start, occ_end in sorted(occupied):
+    candidate_start = _as_utc(start)
+    merged_occupied = _merge_intervals([(_as_utc(s), _as_utc(e)) for s, e in occupied])
+    for occ_start, occ_end in merged_occupied:
         candidate_end = candidate_start + duration
-        if candidate_start < occ_end and candidate_end > occ_start:
+        if _intervals_overlap(candidate_start, candidate_end, occ_start, occ_end):
             candidate_start = occ_end
     return candidate_start, candidate_start + duration
 
@@ -170,19 +331,18 @@ def shift_block(
     new_start: datetime | None = None,
     reason: str | None = None,
 ) -> tuple[ScheduleBlock, list[ScheduleAdjustment]]:
-    """Shift a flexible block and cascade overlapping flexible blocks without moving fixed ones."""
+    """Shift a flexible block across days without colliding or moving completed blocks."""
     target = session.get(ScheduleBlock, block_id)
     if target is None:
         raise LookupError(f"ScheduleBlock {block_id} not found")
     if not target.flexible:
         raise ValueError("Cannot shift a non-flexible (fixed) schedule block")
+    if target.status == BlockStatus.COMPLETED.value:
+        raise ValueError("Cannot shift a completed schedule block")
 
     settings = get_settings()
     target_start_utc = _as_utc(target.scheduled_start)
     target_end_utc = _as_utc(target.scheduled_end)
-    local_day = target_start_utc.astimezone(settings.tz).date()
-    day_blocks = get_day_blocks(session, local_day)
-
     duration = target_end_utc - target_start_utc
     if offset_minutes is not None:
         desired_start = target_start_utc + timedelta(minutes=offset_minutes)
@@ -191,14 +351,43 @@ def shift_block(
     else:
         raise ValueError("Either offset_minutes or new_start must be provided")
 
-    fixed_intervals = [
-        (_as_utc(b.scheduled_start), _as_utc(b.scheduled_end))
-        for b in day_blocks
-        if not b.flexible
-    ]
+    _backfill_block_occurrence_date_if_missing(session, target)
+
+    dest_start_day = desired_start.astimezone(settings.tz).date()
+    dest_end_day = (desired_start + duration).astimezone(settings.tz).date()
+    window_start_utc, _ = _utc_day_bounds(dest_start_day)
+    _, window_end_utc = _utc_day_bounds(max(dest_start_day, dest_end_day) + timedelta(days=1))
+
+    window_blocks = _get_overlapping_blocks(session, window_start_utc, window_end_utc)
+
+    def _build_occupied(blocks: list[ScheduleBlock]) -> list[tuple[datetime, datetime]]:
+        intervals: list[tuple[datetime, datetime]] = []
+        for b in blocks:
+            if b.id == target.id:
+                continue
+            if not b.flexible and b.status not in _NON_BLOCKING_STATUSES:
+                intervals.append((_as_utc(b.scheduled_start), _as_utc(b.scheduled_end)))
+            elif b.flexible and b.status in _IMMOVABLE_FLEXIBLE_STATUSES:
+                intervals.append((_as_utc(b.scheduled_start), _as_utc(b.scheduled_end)))
+        return intervals
+
+    occupied = _build_occupied(window_blocks)
     placed_start, placed_end = _resolve_non_overlapping_slot(
-        desired_start, duration, fixed_intervals
+        desired_start, duration, occupied
     )
+
+    # If collision resolution pushed target past our initial window, expand and re-check.
+    while placed_end > window_end_utc:
+        next_end_day = placed_end.astimezone(settings.tz).date() + timedelta(days=1)
+        _, next_window_end_utc = _utc_day_bounds(next_end_day)
+        if next_window_end_utc <= window_end_utc:
+            break
+        window_end_utc = next_window_end_utc
+        window_blocks = _get_overlapping_blocks(session, window_start_utc, window_end_utc)
+        occupied = _build_occupied(window_blocks)
+        placed_start, placed_end = _resolve_non_overlapping_slot(
+            desired_start, duration, occupied
+        )
 
     adjustments: list[ScheduleAdjustment] = []
     if placed_start != target_start_utc or placed_end != target_end_utc:
@@ -218,20 +407,50 @@ def shift_block(
             target.status = BlockStatus.RESCHEDULED.value
         session.add(target)
 
-    # Occupied intervals start with all fixed blocks plus the shifted target block.
-    occupied: list[tuple[datetime, datetime]] = [*fixed_intervals, (placed_start, placed_end)]
+    # Occupied intervals start with immovable blocks plus the placed target block.
+    occupied.append((placed_start, placed_end))
 
-    # Cascade subsequent flexible blocks on the same day if they overlap occupied intervals.
-    other_flexible = [b for b in day_blocks if b.flexible and b.id != target.id]
-    for block in other_flexible:
+    # Cascade only non-completed, non-terminal flexible blocks in the destination window.
+    cascade_candidates = [
+        b
+        for b in window_blocks
+        if b.flexible and b.id != target.id and b.status in _CASCADEABLE_STATUSES
+    ]
+    seen_candidate_ids = {b.id for b in cascade_candidates if b.id is not None}
+    idx = 0
+    while idx < len(cascade_candidates):
+        block = cascade_candidates[idx]
+        idx += 1
         b_start_utc = _as_utc(block.scheduled_start)
         b_end_utc = _as_utc(block.scheduled_end)
         b_duration = b_end_utc - b_start_utc
         new_b_start, new_b_end = _resolve_non_overlapping_slot(
             b_start_utc, b_duration, occupied
         )
+        while new_b_end > window_end_utc:
+            next_end_day = new_b_end.astimezone(settings.tz).date() + timedelta(days=1)
+            _, next_window_end_utc = _utc_day_bounds(next_end_day)
+            if next_window_end_utc <= window_end_utc:
+                break
+            extra_blocks = _get_overlapping_blocks(session, window_end_utc, next_window_end_utc)
+            window_end_utc = next_window_end_utc
+            occupied.extend(_build_occupied(extra_blocks))
+            for extra in extra_blocks:
+                if (
+                    extra.flexible
+                    and extra.id != target.id
+                    and extra.id not in seen_candidate_ids
+                    and extra.status in _CASCADEABLE_STATUSES
+                ):
+                    seen_candidate_ids.add(extra.id)
+                    cascade_candidates.append(extra)
+            new_b_start, new_b_end = _resolve_non_overlapping_slot(
+                b_start_utc, b_duration, occupied
+            )
+
         occupied.append((new_b_start, new_b_end))
         if new_b_start != b_start_utc or new_b_end != b_end_utc:
+            _backfill_block_occurrence_date_if_missing(session, block)
             cascade_adj = ScheduleAdjustment(
                 schedule_block_id=block.id,  # type: ignore[arg-type]
                 old_start=b_start_utc,
@@ -255,23 +474,6 @@ def shift_block(
     return target, adjustments
 
 
-def _merge_intervals(
-    intervals: list[tuple[datetime, datetime]],
-) -> list[tuple[datetime, datetime]]:
-    """Merge overlapping or adjacent [start, end) intervals."""
-    if not intervals:
-        return []
-    sorted_intervals = sorted(intervals, key=lambda pair: (pair[0], pair[1]))
-    merged: list[tuple[datetime, datetime]] = [sorted_intervals[0]]
-    for start, end in sorted_intervals[1:]:
-        prev_start, prev_end = merged[-1]
-        if start <= prev_end:
-            merged[-1] = (prev_start, max(prev_end, end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
 def _format_window_label(
     gap_start_local: datetime,
     gap_end_local: datetime,
@@ -286,6 +488,37 @@ def _format_window_label(
         f"{day_prefix} {gap_start_local.strftime('%H:%M')}–"
         f"{gap_end_local.strftime('%H:%M')} BDT ({minutes}m open)"
     )
+
+
+def _collect_day_busy_intervals(
+    session: Session,
+    day: date,
+) -> list[tuple[datetime, datetime]]:
+    """Collect active ScheduleBlocks and unmaterialized active RoutineTemplates for a local day."""
+    settings = get_settings()
+    day_start_utc, day_end_utc = _utc_day_bounds(day)
+    blocks = _get_overlapping_blocks(session, day_start_utc, day_end_utc)
+    busy_utc: list[tuple[datetime, datetime]] = [
+        (_as_utc(block.scheduled_start), _as_utc(block.scheduled_end))
+        for block in blocks
+        if block.status not in _NON_BLOCKING_STATUSES
+    ]
+
+    materialized_template_ids = _get_day_materialized_template_ids(session, day)
+    templates = session.exec(
+        select(RoutineTemplate).where(
+            RoutineTemplate.is_active == True,  # noqa: E712
+            RoutineTemplate.day_of_week == day.weekday(),
+        )
+    ).all()
+    for tmpl in templates:
+        if tmpl.id is not None and tmpl.id in materialized_template_ids:
+            continue
+        t_start = datetime.combine(day, _parse_hhmm(tmpl.start_time), tzinfo=settings.tz)
+        t_end = datetime.combine(day, _parse_hhmm(tmpl.end_time), tzinfo=settings.tz)
+        busy_utc.append((t_start.astimezone(UTC), t_end.astimezone(UTC)))
+
+    return busy_utc
 
 
 def find_open_study_windows(
@@ -320,25 +553,7 @@ def find_open_study_windows(
         if day_start_local + min_delta > day_end_local:
             continue
 
-        blocks = get_day_blocks(session, day)
-        busy_utc: list[tuple[datetime, datetime]] = []
-        if blocks:
-            for block in blocks:
-                if block.status in {BlockStatus.SKIPPED.value, BlockStatus.MISSED.value}:
-                    continue
-                busy_utc.append((_as_utc(block.scheduled_start), _as_utc(block.scheduled_end)))
-        else:
-            templates = session.exec(
-                select(RoutineTemplate).where(
-                    RoutineTemplate.is_active == True,  # noqa: E712
-                    RoutineTemplate.day_of_week == day.weekday(),
-                )
-            ).all()
-            for tmpl in templates:
-                t_start = datetime.combine(day, _parse_hhmm(tmpl.start_time), tzinfo=settings.tz)
-                t_end = datetime.combine(day, _parse_hhmm(tmpl.end_time), tzinfo=settings.tz)
-                busy_utc.append((t_start.astimezone(UTC), t_end.astimezone(UTC)))
-
+        busy_utc = _collect_day_busy_intervals(session, day)
         window_start_utc = day_start_local.astimezone(UTC)
         window_end_utc = day_end_local.astimezone(UTC)
         clamped_busy = [
@@ -377,40 +592,68 @@ def schedule_flexible_study_block(
     skill_name: str,
     duration_minutes: int = 45,
     start_at: datetime | None = None,
+    search_days_ahead: int = 3,
 ) -> ScheduleBlock:
-    """Create a flexible study ScheduleBlock in the requested or earliest open window."""
+    """Create a flexible study ScheduleBlock in the requested or earliest collision-free window."""
     settings = get_settings()
     duration = timedelta(minutes=max(15, min(240, duration_minutes)))
+    clamped_minutes = int(duration.total_seconds() // 60)
+    horizon_days = max(1, search_days_ahead)
 
     if start_at is not None:
         desired_start_utc = _local_to_utc(start_at)
         local_day = desired_start_utc.astimezone(settings.tz).date()
-        day_blocks = get_day_blocks(session, local_day)
-        occupied = [
-            (_as_utc(b.scheduled_start), _as_utc(b.scheduled_end))
-            for b in day_blocks
-            if b.status not in {BlockStatus.SKIPPED.value, BlockStatus.MISSED.value}
-        ]
+        max_horizon_day = local_day + timedelta(days=horizon_days)
+        scanned_end_day = local_day
+        occupied = _collect_day_busy_intervals(session, local_day)
+        _, window_end_utc = _utc_day_bounds(local_day + timedelta(days=1))
         start_utc, end_utc = _resolve_non_overlapping_slot(
             desired_start_utc, duration, occupied
         )
+
+        while end_utc > window_end_utc or _has_interval_overlap(start_utc, end_utc, occupied):
+            next_end_day = end_utc.astimezone(settings.tz).date()
+            if next_end_day > max_horizon_day:
+                raise NoOpenStudyWindowError(
+                    "No collision-free study slot available within the search window."
+                )
+            while scanned_end_day < next_end_day:
+                scanned_end_day += timedelta(days=1)
+                occupied.extend(_collect_day_busy_intervals(session, scanned_end_day))
+            _, window_end_utc = _utc_day_bounds(scanned_end_day + timedelta(days=1))
+            start_utc, end_utc = _resolve_non_overlapping_slot(
+                desired_start_utc, duration, occupied
+            )
+
+        if _has_interval_overlap(start_utc, end_utc, occupied):
+            raise NoOpenStudyWindowError(
+                "No collision-free study slot available within the search window."
+            )
     else:
         open_windows = find_open_study_windows(
             session,
-            days_ahead=3,
-            min_duration_minutes=duration_minutes,
+            days_ahead=horizon_days,
+            min_duration_minutes=clamped_minutes,
         )
-        if open_windows:
-            start_utc = open_windows[0][0]
-            end_utc = start_utc + duration
-        else:
-            tomorrow_morning = datetime.combine(
-                _local_today() + timedelta(days=1),
-                time(9, 0),
-                tzinfo=settings.tz,
+        chosen: tuple[datetime, datetime] | None = None
+        for win_start, _win_end, _label in open_windows:
+            cand_start = _as_utc(win_start)
+            cand_end = cand_start + duration
+            cand_start_day = cand_start.astimezone(settings.tz).date()
+            cand_end_day = cand_end.astimezone(settings.tz).date()
+            busy = _collect_day_busy_intervals(session, cand_start_day)
+            if cand_end_day != cand_start_day:
+                busy.extend(_collect_day_busy_intervals(session, cand_end_day))
+            if not _has_interval_overlap(cand_start, cand_end, busy):
+                chosen = (cand_start, cand_end)
+                break
+
+        if chosen is None:
+            raise NoOpenStudyWindowError(
+                f"No open study window >= {clamped_minutes} minutes found in the next "
+                f"{horizon_days} days."
             )
-            start_utc = tomorrow_morning.astimezone(UTC)
-            end_utc = start_utc + duration
+        start_utc, end_utc = chosen
 
     block = ScheduleBlock(
         routine_template_id=None,

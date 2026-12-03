@@ -46,16 +46,33 @@ class EventCategory(StrEnum):
     LOW_PRIORITY = "low_priority"
 
 
+class NotificationStatus(StrEnum):
+    """Delivery state for urgent inbox event notifications."""
+
+    NOT_REQUIRED = "not_required"
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
 class ConnectedAccount(SQLModel, table=True):
     """External platform account connected to the unified inbox."""
 
     __tablename__ = "connected_accounts"
+    __table_args__ = (
+        UniqueConstraint(
+            "platform",
+            "external_account_id",
+            name="uq_connected_accounts_platform_external",
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     platform: str = Field(max_length=30, index=True)
     account_label: str = Field(max_length=120)
     external_account_id: str = Field(max_length=200, index=True)
     status: str = Field(default=AccountStatus.ACTIVE.value, max_length=30)
+    sync_cursor: str | None = Field(default=None, max_length=500)
     last_synced_at: datetime | None = Field(default=None)
 
 
@@ -80,5 +97,13 @@ class UnifiedEvent(SQLModel, table=True):
     urgency_score: int = Field(ge=1, le=100)
     category: str = Field(max_length=30, index=True)
     notified_user: bool = Field(default=False)
+    notification_status: str = Field(
+        default=NotificationStatus.NOT_REQUIRED.value,
+        max_length=30,
+        index=True,
+    )
+    notification_attempts: int = Field(default=0, ge=0)
+    notification_error: str | None = Field(default=None, max_length=500)
+    last_notification_attempt_at: datetime | None = Field(default=None)
     is_read: bool = Field(default=False, index=True)
     action_required: bool = Field(default=False)

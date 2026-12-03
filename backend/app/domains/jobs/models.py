@@ -70,6 +70,8 @@ class JobListing(SQLModel, table=True):
     missing_skills_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
     pipeline_status: str = Field(default=JobPipelineStatus.NEW.value, max_length=30)
     discovered_at: datetime = Field(default_factory=utcnow)
+    dispatched_at: datetime | None = Field(default=None)
+    dispatch_message_id: str | None = Field(default=None, max_length=200)
 
 
 class ApplicationPacket(SQLModel, table=True):
@@ -99,6 +101,9 @@ class JobActionApproval(SQLModel, table=True):
     application_packet_id: int = Field(foreign_key="application_packets.id", index=True)
     action: str = Field(default="apply", max_length=50)
     token_hash: str = Field(max_length=128, unique=True, index=True)
+    context_hash: str | None = Field(default=None, max_length=128)
+    bound_recipient_email: str | None = Field(default=None, max_length=320)
+    bound_subject: str | None = Field(default=None, max_length=300)
     issued_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
     used_at: datetime | None = Field(default=None)

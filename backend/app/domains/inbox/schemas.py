@@ -25,6 +25,7 @@ class ConnectedAccountRead(BaseModel):
     account_label: str
     external_account_id: str
     status: str
+    sync_cursor: str | None = None
     last_synced_at: datetime | None
 
     @field_validator("last_synced_at", mode="after")
@@ -79,6 +80,9 @@ class UnifiedEventRead(BaseModel):
     urgency_score: int
     category: str
     notified_user: bool
+    notification_status: str = "not_required"
+    notification_attempts: int = 0
+    notification_error: str | None = None
     is_read: bool
     action_required: bool
 

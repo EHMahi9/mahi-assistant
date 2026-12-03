@@ -13,6 +13,7 @@ from backend.app.core.database import engine
 from backend.app.domains.habits import service as habits_service
 from backend.app.domains.habits.models import CheckInChannel, TriggerType
 from backend.app.domains.habits.schemas import CheckInCreate
+from backend.app.domains.inbox import service as inbox_service
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +52,13 @@ async def run_inbox_sync_job() -> None:
     with Session(engine) as session:
         gmail_count = await sync_all_gmail_accounts(session)
         telegram_count = await sync_telegram_watched_chats(session)
-    if gmail_count or telegram_count:
+        retried_alerts = await inbox_service.retry_pending_notifications(session)
+    if gmail_count or telegram_count or retried_alerts:
         logger.info(
-            "Inbox sync completed: gmail=%d, telegram=%d",
+            "Inbox sync completed: gmail=%d, telegram=%d, retried_alerts=%d",
             gmail_count,
             telegram_count,
+            retried_alerts,
         )
 
 

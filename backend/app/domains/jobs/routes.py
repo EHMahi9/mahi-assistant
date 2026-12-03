@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session
 
 from backend.app.connectors.application_runner import (
+    DuplicateApplicationError,
     EmailDispatcher,
     GmailApplicationDispatcher,
     PlaywrightApplicationRunner,
@@ -129,6 +130,8 @@ def update_status(
         job = service.update_pipeline_status(session, job_id, payload.status)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return JobListingRead.from_model(job)
 
 
@@ -154,10 +157,18 @@ def issue_apply_approval(
     session: SessionDep,
     payload: JobActionApprovalRequest | None = None,
 ) -> JobActionApprovalRead:
-    """Issue a single-use server-side approval token bound to (job_id, packet, action)."""
+    """Issue a single-use server-side approval token bound to (job_id, packet, action, target)."""
     action = payload.action if payload else "apply"
     try:
-        approval, raw_token = service.issue_job_action_approval(session, job_id, action=action)
+        approval, raw_token = service.issue_job_action_approval(
+            session,
+            job_id,
+            action=action,
+            recipient_email=payload.recipient_email if payload else None,
+            email_subject=payload.subject if payload else None,
+        )
+    except service.JobApprovalConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
@@ -193,7 +204,7 @@ async def apply_to_job(
             playwright_runner=playwright_runner,
             email_dispatcher=email_dispatcher,
         )
-    except service.JobApprovalConflictError as exc:
+    except (service.JobApprovalConflictError, DuplicateApplicationError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except FirewallPolicyError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

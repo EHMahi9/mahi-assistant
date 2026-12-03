@@ -10,11 +10,20 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from backend.app.core.config import get_settings
 from backend.app.core.network import DEFAULT_MAX_REDIRECTS, validate_external_url
-from backend.app.domains.jobs.models import ApplicationPacket, JobListing, UserProfile
+from backend.app.domains.jobs.models import (
+    ApplicationPacket,
+    JobListing,
+    JobPipelineStatus,
+    UserProfile,
+)
 
 logger = logging.getLogger(__name__)
 
 GMAIL_SEND_SCOPES = ["https://www.googleapis.com/auth/gmail.send"]
+
+
+class DuplicateApplicationError(RuntimeError):
+    """Raised when an application dispatch is attempted for an already applied/dispatched job."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,40 @@ def validate_web_application_url(url: str, *, resolve_dns: bool = False) -> str:
         raise ValueError(f"Unsafe or unsupported web application URL: {exc}") from exc
 
 
+def is_email_application_mode(
+    *,
+    job_url: str,
+    recipient_email: str | None = None,
+) -> bool:
+    """Return True when the job target uses direct email or mailto dispatch."""
+    explicit_email = (
+        recipient_email.strip()
+        if recipient_email and recipient_email.strip()
+        else None
+    )
+    return bool(explicit_email or job_url.strip().lower().startswith("mailto:"))
+
+
+def resolve_effective_recipient_email(
+    *,
+    job_url: str,
+    recipient_email: str | None = None,
+) -> str | None:
+    """Return normalized recipient email from explicit override or mailto: URL, if any."""
+    explicit_email = (
+        recipient_email.strip().lower()
+        if recipient_email and recipient_email.strip()
+        else None
+    )
+    if explicit_email:
+        return explicit_email
+    if job_url.strip().lower().startswith("mailto:"):
+        parsed_address, _ = _parse_mailto(job_url)
+        cleaned = parsed_address.strip().lower()
+        return cleaned or None
+    return None
+
+
 def validate_application_target(
     *,
     job_url: str,
@@ -109,6 +152,20 @@ def validate_application_target(
         _validate_email_address(explicit_email or parsed_address)
     else:
         validate_web_application_url(job_url)
+
+
+def validate_email_dispatcher_ready(email_dispatcher: EmailDispatcher | None = None) -> None:
+    """Verify the default Gmail email dispatcher has a token file before claiming dispatch."""
+    if email_dispatcher is not None and not isinstance(
+        email_dispatcher, GmailApplicationDispatcher
+    ):
+        return
+    settings = get_settings()
+    token_path = settings.GMAIL_PERSONAL_TOKEN_PATH or settings.GMAIL_DIU_TOKEN_PATH
+    if not token_path or not Path(token_path).is_file():
+        raise RuntimeError(
+            "No Gmail OAuth token file is configured or present for sending application email."
+        )
 
 
 def _count_redirect_hops(request: Any) -> int:
@@ -400,9 +457,32 @@ async def run_assisted_application(
     email_subject: str | None = None,
     playwright_runner: PlaywrightRunner | None = None,
     email_dispatcher: EmailDispatcher | None = None,
+    allow_preclaimed: bool = False,
 ) -> ApplicationRunResult:
     """Execute assisted web form fill or email preparation/dispatch for an approved job."""
     assert job.id is not None
+    if job.pipeline_status in {
+        JobPipelineStatus.APPLIED.value,
+        JobPipelineStatus.INTERVIEW.value,
+    }:
+        raise DuplicateApplicationError(
+            f"JobListing {job.id} is already '{job.pipeline_status}' and cannot be re-applied."
+        )
+    if job.dispatched_at is not None and not allow_preclaimed:
+        raise DuplicateApplicationError(
+            f"JobListing {job.id} already has a recorded application dispatch."
+        )
+    if job.pipeline_status in {
+        JobPipelineStatus.IGNORED.value,
+        JobPipelineStatus.REJECTED.value,
+    }:
+        raise ValueError(
+            f"JobListing {job.id} has status '{job.pipeline_status}' "
+            "and cannot run assisted application."
+        )
+    if not resume_pdf_path.is_file():
+        raise ValueError(f"Resume PDF attachment does not exist: {resume_pdf_path}")
+
     settings = get_settings()
 
     explicit_email = (

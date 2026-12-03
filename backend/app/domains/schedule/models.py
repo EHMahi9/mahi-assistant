@@ -1,7 +1,7 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
-from sqlalchemy import Index
+from sqlalchemy import Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -45,6 +45,11 @@ class ScheduleBlock(SQLModel, table=True):
     __tablename__ = "schedule_blocks"
     __table_args__ = (
         Index("ix_schedule_blocks_start_status", "scheduled_start", "status"),
+        UniqueConstraint(
+            "routine_template_id",
+            "occurrence_date",
+            name="uq_schedule_blocks_template_occurrence_date",
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -52,6 +57,7 @@ class ScheduleBlock(SQLModel, table=True):
         default=None,
         foreign_key="routine_templates.id",
     )
+    occurrence_date: date | None = Field(default=None, index=True)
     title: str = Field(max_length=200)
     category: str = Field(default="academic", max_length=50)
     scheduled_start: datetime

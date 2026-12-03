@@ -110,8 +110,9 @@ async def sync_telegram_watched_chats(session: Session, limit_per_chat: int = 20
                     body_preview=text[:2000],
                     received_at=message.date,
                 )
-                await inbox_service.ingest_event(session, payload)
-                ingested_count += 1
+                _, created = await inbox_service.ingest_event_with_status(session, payload)
+                if created:
+                    ingested_count += 1
 
         account.last_synced_at = utcnow()
         session.add(account)
