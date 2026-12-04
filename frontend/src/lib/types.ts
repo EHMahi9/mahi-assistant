@@ -69,6 +69,11 @@ export interface BlockShiftResponse {
   adjustments: ScheduleAdjustment[];
 }
 
+export interface ShiftUndoResponse {
+  restored_blocks: ScheduleBlock[];
+  undo_adjustments: ScheduleAdjustment[];
+}
+
 export interface DiuRoutineSyncSummary {
   added: number;
   updated: number;

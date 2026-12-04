@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -9,10 +9,12 @@ import {
   CheckCircle2,
   Clock,
   GitBranch,
+  Lock,
   MoveRight,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Unlock,
   XCircle,
 } from "lucide-react";
 import { PlanShiftDrawer } from "@/components/PlanShiftDrawer";
@@ -29,6 +31,7 @@ import {
   shiftBlock,
   syncDiuRoutine,
 } from "@/lib/api";
+import { selectNowAndNext } from "@/lib/domainHelpers";
 import { DAY_NAMES, formatDhakaTime, formatLabel } from "@/lib/format";
 import type {
   RoutineTemplate,
@@ -51,6 +54,7 @@ export default function SchedulePage() {
   const [lookbackDays, setLookbackDays] = useState<number>(7);
   const [loading, setLoading] = useState(true);
   const [shiftTarget, setShiftTarget] = useState<ScheduleBlock | null>(null);
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const [message, setMessage] = useState<{
     type: "info" | "error";
     text: string;
@@ -68,6 +72,50 @@ export default function SchedulePage() {
   const [priority, setPriority] = useState(3);
   const [submitting, setSubmitting] = useState(false);
   const [syncingDiu, setSyncingDiu] = useState(false);
+
+  useEffect(() => {
+    const initTimer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, 0);
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const nowNext = useMemo(
+    () =>
+      nowMs !== null
+        ? selectNowAndNext(blocks, nowMs)
+        : {
+            activeBlock: null,
+            progressPct: 0,
+            elapsedMinutes: 0,
+            remainingMinutes: 0,
+            nextBlock: null,
+            nextStartsInMinutes: null,
+            markerBeforeIndex: -1,
+            completedCount: 0,
+            totalCount: blocks.length,
+          },
+    [blocks, nowMs]
+  );
+
+  const nowTimeShort = useMemo(
+    () =>
+      nowMs !== null
+        ? new Intl.DateTimeFormat("en-US", {
+            timeZone: "Asia/Dhaka",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: true,
+          }).format(new Date(nowMs))
+        : "--:--",
+    [nowMs]
+  );
 
   const loadData = useCallback(async () => {
     try {
@@ -278,7 +326,9 @@ export default function SchedulePage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-2 text-xs font-medium text-cyan-300 transition hover:bg-cyan-500/20 disabled:opacity-50"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${syncingDiu ? "animate-spin" : ""}`}
+              className={`h-3.5 w-3.5 ${
+                syncingDiu ? "animate-spin motion-reduce:animate-none" : ""
+              }`}
             />
             {syncingDiu ? "Syncing DIU..." : "Sync DIU Routine"}
           </button>
@@ -298,7 +348,9 @@ export default function SchedulePage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-cyan-500/40"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 text-cyan-400 ${loading ? "animate-spin" : ""}`}
+              className={`h-3.5 w-3.5 text-cyan-400 ${
+                loading ? "animate-spin motion-reduce:animate-none" : ""
+              }`}
             />
             Refresh
           </button>
@@ -366,7 +418,9 @@ export default function SchedulePage() {
               className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#141B2D] px-2.5 py-1 text-[11px] text-slate-200 hover:border-cyan-500/40 disabled:opacity-50"
             >
               <RefreshCw
-                className={`h-3 w-3 text-cyan-400 ${checkingWindow ? "animate-spin" : ""}`}
+                className={`h-3 w-3 text-cyan-400 ${
+                  checkingWindow ? "animate-spin motion-reduce:animate-none" : ""
+                }`}
               />
               Check Window
             </button>
@@ -388,70 +442,122 @@ export default function SchedulePage() {
             </p>
           ) : (
             <div className="space-y-2.5">
-              {blocks.map((block) => (
-                <div
-                  key={block.id}
-                  className="rounded-xl border border-slate-700/80 bg-[#141B2D] p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5 font-mono text-xs text-cyan-300">
-                        <Clock className="h-3.5 w-3.5" />
-                        {formatDhakaTime(block.scheduled_start)} –{" "}
-                        {formatDhakaTime(block.scheduled_end)}
+              {blocks.map((block, index) => {
+                const isActiveBlock = nowNext.activeBlock?.id === block.id;
+                const showMarkerBefore = nowNext.markerBeforeIndex === index;
+                return (
+                  <div key={block.id} className="space-y-2">
+                    {showMarkerBefore && (
+                      <div className="flex items-center gap-2 py-0.5">
+                        <span className="h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#06b6d4]" />
+                        <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                          Now • {nowTimeShort} BDT
+                        </span>
+                        <div className="h-px flex-1 bg-gradient-to-r from-cyan-400/70 to-transparent" />
                       </div>
-                      <h3 className="mt-1 text-sm font-semibold text-white">
-                        {block.title}
-                      </h3>
-                    </div>
-                    <span className="rounded-md border border-slate-700 bg-[#0A0A2A] px-2 py-0.5 text-[11px] text-cyan-200">
-                      {formatLabel(block.status)}
-                    </span>
-                  </div>
+                    )}
+                    <div
+                      className={`rounded-xl border p-3.5 ${
+                        isActiveBlock
+                          ? "border-cyan-400/70 bg-[#16223B]"
+                          : "border-slate-700/80 bg-[#141B2D]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-cyan-300">
+                            <Clock className="h-3.5 w-3.5" />
+                            {formatDhakaTime(block.scheduled_start)} –{" "}
+                            {formatDhakaTime(block.scheduled_end)}
+                            {isActiveBlock && (
+                              <span className="rounded bg-cyan-400/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-cyan-200">
+                                Live Now
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="mt-1 text-sm font-semibold text-white">
+                            {block.title}
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                              block.flexible
+                                ? "bg-teal-500/15 text-teal-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {block.flexible ? (
+                              <Unlock className="h-2.5 w-2.5" />
+                            ) : (
+                              <Lock className="h-2.5 w-2.5" />
+                            )}
+                            {block.flexible ? "Flexible" : "Fixed"}
+                          </span>
+                          <span className="rounded-md border border-slate-700 bg-[#0A0A2A] px-2 py-0.5 text-[11px] text-cyan-200">
+                            {formatLabel(block.status)}
+                          </span>
+                        </div>
+                      </div>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={block.status === "completed"}
-                      onClick={async () => {
-                        const updated = await completeBlock(block.id);
-                        setBlocks((prev) =>
-                          prev.map((b) => (b.id === updated.id ? updated : b))
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
-                    >
-                      <CheckCircle2 className="h-3 w-3" />
-                      Done
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        block.status === "completed" ||
-                        block.status === "missed"
-                      }
-                      onClick={async () => {
-                        const updated = await missBlock(block.id);
-                        setBlocks((prev) =>
-                          prev.map((b) => (b.id === updated.id ? updated : b))
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
-                    >
-                      <XCircle className="h-3 w-3" />
-                      Missed
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShiftTarget(block)}
-                      className="ml-auto inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] text-cyan-300 hover:bg-cyan-500/20"
-                    >
-                      <MoveRight className="h-3 w-3" />
-                      Shift
-                    </button>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={block.status === "completed"}
+                          onClick={async () => {
+                            const updated = await completeBlock(block.id);
+                            setBlocks((prev) =>
+                              prev.map((b) =>
+                                b.id === updated.id ? updated : b
+                              )
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-500/35 bg-teal-500/10 px-2.5 py-1 text-[11px] text-teal-300 hover:bg-teal-500/20 disabled:opacity-40"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          Done
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            block.status === "completed" ||
+                            block.status === "missed"
+                          }
+                          onClick={async () => {
+                            const updated = await missBlock(block.id);
+                            setBlocks((prev) =>
+                              prev.map((b) =>
+                                b.id === updated.id ? updated : b
+                              )
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                        >
+                          <XCircle className="h-3 w-3" />
+                          Missed
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShiftTarget(block)}
+                          className="ml-auto inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] text-cyan-300 hover:bg-cyan-500/20"
+                        >
+                          <MoveRight className="h-3 w-3" />
+                          Shift
+                        </button>
+                      </div>
+                    </div>
                   </div>
+                );
+              })}
+              {nowMs !== null && nowNext.markerBeforeIndex >= blocks.length && (
+                <div className="flex items-center gap-2 py-0.5">
+                  <span className="h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_8px_#06b6d4]" />
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                    Now • {nowTimeShort} BDT
+                  </span>
+                  <div className="h-px flex-1 bg-gradient-to-r from-cyan-400/70 to-transparent" />
                 </div>
-              ))}
+              )}
             </div>
           )}
         </section>
@@ -627,9 +733,12 @@ export default function SchedulePage() {
       </div>
 
       <PlanShiftDrawer
+        key={shiftTarget?.id ?? "none"}
         block={shiftTarget}
+        allBlocks={blocks}
         onClose={() => setShiftTarget(null)}
         onShifted={() => void loadData()}
+        onUndone={() => void loadData()}
       />
 
       {postMortem && (

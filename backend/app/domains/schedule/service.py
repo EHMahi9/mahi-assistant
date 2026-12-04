@@ -273,6 +273,10 @@ class NoOpenStudyWindowError(ValueError):
     """Raised when no collision-free open study window is found in the search horizon."""
 
 
+class ShiftUndoConflictError(ValueError):
+    """Raised when undoing a shift would collide with existing blocks or newer changes."""
+
+
 def _merge_intervals(
     intervals: list[tuple[datetime, datetime]],
 ) -> list[tuple[datetime, datetime]]:
@@ -472,6 +476,130 @@ def shift_block(
     for adj in adjustments:
         session.refresh(adj)
     return target, adjustments
+
+
+def undo_shift_adjustments(
+    session: Session,
+    adjustment_ids: list[int],
+) -> tuple[list[ScheduleBlock], list[ScheduleAdjustment]]:
+    """Safely undo a shift batch after verifying no newer edits or slot collisions exist."""
+    unique_ids: list[int] = list(dict.fromkeys(adjustment_ids))
+    if not unique_ids:
+        raise ValueError("At least one adjustment_id is required.")
+
+    pairs: list[tuple[ScheduleBlock, ScheduleAdjustment]] = []
+    seen_block_ids: set[int] = set()
+    for adj_id in unique_ids:
+        adj = session.get(ScheduleAdjustment, adj_id)
+        if adj is None:
+            raise LookupError(f"ScheduleAdjustment {adj_id} not found")
+        if adj.schedule_block_id in seen_block_ids:
+            raise ValueError(
+                f"Multiple adjustments for ScheduleBlock {adj.schedule_block_id} "
+                "cannot be undone together."
+            )
+        seen_block_ids.add(adj.schedule_block_id)
+
+        block = session.get(ScheduleBlock, adj.schedule_block_id)
+        if block is None or block.id is None:
+            raise LookupError(f"ScheduleBlock {adj.schedule_block_id} not found")
+
+        if block.status == BlockStatus.COMPLETED.value:
+            raise ShiftUndoConflictError(
+                f"Cannot undo shift for completed block '{block.title}'."
+            )
+
+        newer_adj = session.exec(
+            select(ScheduleAdjustment).where(
+                ScheduleAdjustment.schedule_block_id == block.id,
+                ScheduleAdjustment.id > adj.id,  # type: ignore[operator]
+            )
+        ).first()
+        if newer_adj is not None:
+            raise ShiftUndoConflictError(
+                f"Cannot undo shift for '{block.title}': a newer schedule adjustment exists."
+            )
+
+        if (
+            _as_utc(block.scheduled_start) != _as_utc(adj.new_start)
+            or _as_utc(block.scheduled_end) != _as_utc(adj.new_end)
+        ):
+            raise ShiftUndoConflictError(
+                f"Cannot undo shift for '{block.title}': "
+                "block times have changed since this adjustment."
+            )
+
+        pairs.append((block, adj))
+
+    restored_slots: list[tuple[ScheduleBlock, datetime, datetime]] = [
+        (block, _as_utc(adj.old_start), _as_utc(adj.old_end)) for block, adj in pairs
+    ]
+
+    # Check pairwise collisions among blocks being restored together.
+    for i, (block_a, start_a, end_a) in enumerate(restored_slots):
+        for block_b, start_b, end_b in restored_slots[i + 1 :]:
+            if _intervals_overlap(start_a, end_a, start_b, end_b):
+                raise ShiftUndoConflictError(
+                    f"Cannot undo shift: restored slots for '{block_a.title}' "
+                    f"and '{block_b.title}' overlap."
+                )
+
+    # Check collisions against all other active blocks outside this undo batch.
+    min_start = min(s for _, s, _ in restored_slots)
+    max_end = max(e for _, _, e in restored_slots)
+    nearby_blocks = _get_overlapping_blocks(session, min_start, max_end)
+    for other in nearby_blocks:
+        if other.id in seen_block_ids or other.status in _NON_BLOCKING_STATUSES:
+            continue
+        other_start = _as_utc(other.scheduled_start)
+        other_end = _as_utc(other.scheduled_end)
+        for block, restore_start, restore_end in restored_slots:
+            if _intervals_overlap(restore_start, restore_end, other_start, other_end):
+                raise ShiftUndoConflictError(
+                    f"Cannot undo shift for '{block.title}': "
+                    f"restored time collides with '{other.title}'."
+                )
+
+    restored_blocks: list[ScheduleBlock] = []
+    undo_adjustments: list[ScheduleAdjustment] = []
+    for block, adj in pairs:
+        assert block.id is not None and adj.id is not None
+        restore_start = _as_utc(adj.old_start)
+        restore_end = _as_utc(adj.old_end)
+        cur_start = _as_utc(block.scheduled_start)
+        cur_end = _as_utc(block.scheduled_end)
+
+        prior_adj = session.exec(
+            select(ScheduleAdjustment).where(
+                ScheduleAdjustment.schedule_block_id == block.id,
+                ScheduleAdjustment.id < adj.id,  # type: ignore[operator]
+            )
+        ).first()
+
+        block.scheduled_start = restore_start
+        block.scheduled_end = restore_end
+        if block.status == BlockStatus.RESCHEDULED.value and prior_adj is None:
+            block.status = BlockStatus.PENDING.value
+
+        undo_adj = ScheduleAdjustment(
+            schedule_block_id=block.id,
+            old_start=cur_start,
+            old_end=cur_end,
+            new_start=restore_start,
+            new_end=restore_end,
+            reason=f"Undo adjustment #{adj.id}",
+        )
+        session.add(block)
+        session.add(undo_adj)
+        restored_blocks.append(block)
+        undo_adjustments.append(undo_adj)
+
+    session.commit()
+    for block in restored_blocks:
+        session.refresh(block)
+    for u_adj in undo_adjustments:
+        session.refresh(u_adj)
+    return restored_blocks, undo_adjustments
 
 
 def _format_window_label(

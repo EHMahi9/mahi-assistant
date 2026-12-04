@@ -21,6 +21,7 @@ import type {
   RoutineTemplateCreate,
   ScheduleBlock,
   ScheduleSkillBlockRequest,
+  ShiftUndoResponse,
   SkillDomain,
   SkillLeverageRecommendation,
   SkillNodeCreate,
@@ -139,6 +140,15 @@ export async function shiftBlock(
   return apiFetch<BlockShiftResponse>(`/api/schedule/blocks/${blockId}/shift`, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function undoShiftAdjustments(
+  adjustmentIds: number[]
+): Promise<ShiftUndoResponse> {
+  return apiFetch<ShiftUndoResponse>("/api/schedule/adjustments/undo", {
+    method: "POST",
+    body: JSON.stringify({ adjustment_ids: adjustmentIds }),
   });
 }
 
@@ -380,6 +390,34 @@ export async function exportJobPdf(jobId: number): Promise<PdfExportResponse> {
   return apiFetch<PdfExportResponse>(`/api/jobs/${jobId}/export-pdf`, {
     method: "POST",
   });
+}
+
+export async function downloadJobPdf(jobId: number): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}/export-pdf`, {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    let detail = `Download failed with status ${response.status}`;
+    try {
+      const data = (await response.json()) as { detail?: unknown };
+      if (typeof data.detail === "string") {
+        detail = data.detail;
+      }
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new ApiError(response.status, detail);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `job_${jobId}_resume.pdf`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function issueJobApplyApproval(

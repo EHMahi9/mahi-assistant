@@ -142,6 +142,19 @@ class BlockShiftResponse(BaseModel):
     adjustments: list[ScheduleAdjustmentRead]
 
 
+class ShiftUndoRequest(BaseModel):
+    """Request payload to undo one or more schedule adjustments from a shift batch."""
+
+    adjustment_ids: list[int] = Field(min_length=1, max_length=100)
+
+
+class ShiftUndoResponse(BaseModel):
+    """Response returned after safely undoing a shift batch."""
+
+    restored_blocks: list[ScheduleBlockRead]
+    undo_adjustments: list[ScheduleAdjustmentRead]
+
+
 class DiuRoutineSyncSummary(BaseModel):
     """Summary returned after syncing DIU routine slots into RoutineTemplate."""
 

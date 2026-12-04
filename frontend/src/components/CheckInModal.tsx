@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Activity, Sparkles, Utensils, X } from "lucide-react";
 import { ApiError, createCheckIn, replyCheckIn } from "@/lib/api";
 import type { CheckInRead, CheckInReplyResponse } from "@/lib/types";
+import { useAccessibleDialog } from "@/lib/useAccessibleDialog";
 
 interface CheckInModalProps {
   open: boolean;
@@ -12,12 +13,11 @@ interface CheckInModalProps {
   onLogged: (response: CheckInReplyResponse) => void;
 }
 
-export function CheckInModal({
-  open,
+function CheckInModalContent({
   pendingCheckin,
   onClose,
   onLogged,
-}: CheckInModalProps) {
+}: Omit<CheckInModalProps, "open">) {
   const [rawResponse, setRawResponse] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,9 +25,12 @@ export function CheckInModal({
     null
   );
 
-  if (!open) {
-    return null;
-  }
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dialogRef = useAccessibleDialog({
+    open: true,
+    onClose,
+    initialFocusRef: textareaRef,
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,14 +66,31 @@ export function CheckInModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-700/80 bg-[#0F1420] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 bg-[#0A0A2A] px-5 py-4 rounded-t-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="checkin-modal-title"
+        tabIndex={-1}
+        className="w-full max-w-lg rounded-2xl border border-slate-700/80 bg-[#0F1420] shadow-2xl focus:outline-none"
+      >
+        <div className="flex items-center justify-between rounded-t-2xl border-b border-slate-800 bg-[#0A0A2A] px-5 py-4">
           <div>
             <p className="text-[11px] font-mono uppercase tracking-wider text-teal-400">
               Natural-Language Habit Tracker
             </p>
-            <h2 className="text-base font-semibold text-white">
+            <h2
+              id="checkin-modal-title"
+              className="text-base font-semibold text-white"
+            >
               {pendingCheckin ? "Reply to Check-In" : "Log Quick Check-In"}
             </h2>
           </div>
@@ -102,6 +122,7 @@ export function CheckInModal({
               What did you eat or work on?
             </label>
             <textarea
+              ref={textareaRef}
               id="checkin-text"
               rows={4}
               value={rawResponse}
@@ -112,7 +133,10 @@ export function CheckInModal({
           </div>
 
           {error && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200"
+            >
               {error}
             </div>
           )}
@@ -192,5 +216,25 @@ export function CheckInModal({
         </form>
       </div>
     </div>
+  );
+}
+
+export function CheckInModal({
+  open,
+  pendingCheckin,
+  onClose,
+  onLogged,
+}: CheckInModalProps) {
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <CheckInModalContent
+      key={pendingCheckin?.id ?? "quick"}
+      pendingCheckin={pendingCheckin}
+      onClose={onClose}
+      onLogged={onLogged}
+    />
   );
 }

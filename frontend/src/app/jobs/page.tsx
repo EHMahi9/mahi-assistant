@@ -19,6 +19,11 @@ import {
   updateJobStatus,
   upsertProfile,
 } from "@/lib/api";
+import {
+  canApproveJob,
+  isJobTransitionAllowed,
+  jobHasPacketStatus,
+} from "@/lib/domainHelpers";
 import { formatDhakaDateTime, formatLabel } from "@/lib/format";
 import {
   JOB_PIPELINE_STATUSES,
@@ -210,6 +215,7 @@ export default function JobsAndProfilePage() {
     try {
       const updated = await updateJobStatus(jobId, nextStatus);
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+      setPacketJob((prev) => (prev && prev.id === updated.id ? updated : prev));
     } catch (err) {
       setBanner({
         type: "error",
@@ -223,8 +229,19 @@ export default function JobsAndProfilePage() {
     setBanner(null);
     try {
       const packet = await approveJob(job.id);
-      await loadAll();
-      setPacketJob({ ...job, pipeline_status: "packet_ready" });
+      const refreshed = await getJobs({
+        remote_only: remoteOnly,
+        min_score: minScore > 0 ? minScore : undefined,
+        status: statusFilter === "all" ? undefined : statusFilter,
+        limit: 100,
+      });
+      setJobs(refreshed);
+      const authoritativeJob =
+        refreshed.find((j) => j.id === job.id) ??
+        (job.pipeline_status === "applied" || job.pipeline_status === "interview"
+          ? job
+          : { ...job, pipeline_status: "packet_ready" as const });
+      setPacketJob(authoritativeJob);
       setPacketData(packet);
       setPacketError(null);
     } catch (err) {
@@ -264,7 +281,7 @@ export default function JobsAndProfilePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold text-white">
-            <Briefcase className="h-5 w-5 text-teal-400" />
+            <Briefcase className="h-5 w-5 text-blue-400" />
             Remote Job Radar & Verified Profile
           </h1>
           <p className="text-xs text-slate-400">
@@ -279,10 +296,12 @@ export default function JobsAndProfilePage() {
             setLoading(true);
             void loadAll();
           }}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-cyan-500/40"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-blue-500/40"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 text-cyan-400 ${loading ? "animate-spin" : ""}`}
+            className={`h-3.5 w-3.5 text-blue-400 ${
+              loading ? "animate-spin motion-reduce:animate-none" : ""
+            }`}
           />
           Refresh
         </button>
@@ -380,7 +399,7 @@ export default function JobsAndProfilePage() {
                       </p>
                     </div>
 
-                    <span className="rounded-lg border border-teal-500/40 bg-teal-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-teal-300">
+                    <span className="rounded-lg border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 font-mono text-xs font-semibold text-blue-200">
                       {job.match_score}% match
                     </span>
                   </div>
@@ -395,7 +414,7 @@ export default function JobsAndProfilePage() {
                             className={`rounded px-2 py-0.5 ${
                               isMissing
                                 ? "border border-amber-500/35 bg-amber-500/10 text-amber-300"
-                                : "border border-cyan-500/30 bg-cyan-500/10 text-cyan-200"
+                                : "border border-blue-500/30 bg-blue-500/10 text-blue-200"
                             }`}
                           >
                             {skill}
@@ -418,13 +437,20 @@ export default function JobsAndProfilePage() {
                             e.target.value as JobPipelineStatus
                           )
                         }
-                        className="rounded-md border border-slate-700 bg-[#0A0A2A] px-2 py-1 text-xs text-cyan-200 focus:border-cyan-400 focus:outline-none"
+                        className="rounded-md border border-slate-700 bg-[#0A0A2A] px-2 py-1 text-xs text-blue-200 focus:border-blue-400 focus:outline-none"
                       >
-                        {JOB_PIPELINE_STATUSES.map((st) => (
-                          <option key={st} value={st}>
-                            {formatLabel(st)}
-                          </option>
-                        ))}
+                        {JOB_PIPELINE_STATUSES.map((st) => {
+                          const allowed = isJobTransitionAllowed(
+                            job.pipeline_status,
+                            st,
+                            jobHasPacketStatus(job.pipeline_status)
+                          );
+                          return (
+                            <option key={st} value={st} disabled={!allowed}>
+                              {formatLabel(st)}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
 
@@ -432,22 +458,24 @@ export default function JobsAndProfilePage() {
                       <button
                         type="button"
                         onClick={() => void handleViewPacket(job)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#0A0A2A] px-2.5 py-1 text-[11px] text-slate-200 hover:border-cyan-500/40"
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-[11px] text-blue-200 hover:bg-blue-500/20"
                       >
-                        <FileText className="h-3 w-3 text-cyan-400" />
+                        <FileText className="h-3 w-3 text-blue-400" />
                         View Packet
                       </button>
 
-                      <button
-                        type="button"
-                        disabled={approvingJobId === job.id}
-                        onClick={() => void handleApprove(job)}
-                        className="inline-flex items-center gap-1 rounded-md bg-cyan-500 px-3 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
-                      >
-                        {approvingJobId === job.id
-                          ? "Generating..."
-                          : "Approve & Packet"}
-                      </button>
+                      {canApproveJob(job.pipeline_status) && (
+                        <button
+                          type="button"
+                          disabled={approvingJobId === job.id}
+                          onClick={() => void handleApprove(job)}
+                          className="inline-flex items-center gap-1 rounded-md bg-blue-500 px-3 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-blue-400 disabled:opacity-50"
+                        >
+                          {approvingJobId === job.id
+                            ? "Generating..."
+                            : "Approve & Packet"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>

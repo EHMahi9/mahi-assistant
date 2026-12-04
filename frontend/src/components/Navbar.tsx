@@ -127,7 +127,7 @@ export function Navbar() {
                 apiStatus === "online"
                   ? "bg-teal-400 shadow-[0_0_8px_#14b8a6]"
                   : apiStatus === "checking"
-                  ? "bg-amber-400 animate-pulse"
+                  ? "bg-amber-400 animate-pulse motion-reduce:animate-none"
                   : "bg-rose-500"
               }`}
             />

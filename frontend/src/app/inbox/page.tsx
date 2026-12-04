@@ -121,7 +121,11 @@ export default function InboxPage() {
           disabled={syncing}
           className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-50"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${
+              syncing ? "animate-spin motion-reduce:animate-none" : ""
+            }`}
+          />
           {syncing ? "Syncing..." : "Sync Connectors"}
         </button>
       </div>

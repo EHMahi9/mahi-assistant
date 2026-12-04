@@ -18,6 +18,8 @@ from backend.app.domains.schedule.schemas import (
     RoutineTemplateRead,
     ScheduleAdjustmentRead,
     ScheduleBlockRead,
+    ShiftUndoRequest,
+    ShiftUndoResponse,
     WeeklyPostMortemRead,
     WindowGuardStatus,
     WindowSnapshot,
@@ -143,6 +145,30 @@ def shift_schedule_block(
     return BlockShiftResponse(
         shifted_block=ScheduleBlockRead.model_validate(shifted),
         adjustments=[ScheduleAdjustmentRead.model_validate(a) for a in adjustments],
+    )
+
+
+@router.post("/adjustments/undo", response_model=ShiftUndoResponse)
+def undo_schedule_shift(
+    payload: ShiftUndoRequest,
+    session: SessionDep,
+) -> ShiftUndoResponse:
+    """Undo a prior shift adjustment batch if restored slots are conflict-free."""
+    try:
+        restored_blocks, undo_adjustments = service.undo_shift_adjustments(
+            session,
+            adjustment_ids=payload.adjustment_ids,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.ShiftUndoConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return ShiftUndoResponse(
+        restored_blocks=[ScheduleBlockRead.model_validate(b) for b in restored_blocks],
+        undo_adjustments=[ScheduleAdjustmentRead.model_validate(a) for a in undo_adjustments],
     )
 
 

@@ -98,7 +98,9 @@ export default function HabitsPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-cyan-500/40"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 text-cyan-400 ${loading ? "animate-spin" : ""}`}
+              className={`h-3.5 w-3.5 text-cyan-400 ${
+                loading ? "animate-spin motion-reduce:animate-none" : ""
+              }`}
             />
             Refresh
           </button>

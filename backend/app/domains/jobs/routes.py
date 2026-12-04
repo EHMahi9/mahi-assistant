@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from sqlmodel import Session
 
 from backend.app.connectors.application_runner import (
@@ -148,6 +149,22 @@ def export_pdf(job_id: int, session: SessionDep) -> PdfExportResponse:
         filename=result.filename,
         size_bytes=result.size_bytes,
         exported_at=result.exported_at,
+    )
+
+
+@router.get("/{job_id}/export-pdf")
+def download_exported_pdf(job_id: int, session: SessionDep) -> FileResponse:
+    """Download the ATS-friendly PDF resume for a job's ApplicationPacket."""
+    try:
+        result = service.export_packet_pdf(session, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return FileResponse(
+        path=result.file_path,
+        media_type="application/pdf",
+        filename=result.filename,
     )
 
 

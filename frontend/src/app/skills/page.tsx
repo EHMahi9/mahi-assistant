@@ -238,7 +238,7 @@ export default function SkillsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold text-white">
-            <Sparkles className="h-5 w-5 text-cyan-400" />
+            <Sparkles className="h-5 w-5 text-violet-400" />
             Skill Tree & Next-Skill Recommender
           </h1>
           <p className="text-xs text-slate-400">
@@ -252,10 +252,12 @@ export default function SkillsPage() {
             type="button"
             onClick={() => void handleSyncGit()}
             disabled={syncingGit}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-500/10 px-3.5 py-2 text-xs font-medium text-teal-300 transition hover:bg-teal-500/20 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3.5 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20 disabled:opacity-50"
           >
             <GitBranch
-              className={`h-3.5 w-3.5 ${syncingGit ? "animate-pulse" : ""}`}
+              className={`h-3.5 w-3.5 ${
+                syncingGit ? "animate-pulse motion-reduce:animate-none" : ""
+              }`}
             />
             {syncingGit ? "Scanning Git..." : "Sync Git Telemetry"}
           </button>
@@ -266,10 +268,12 @@ export default function SkillsPage() {
               setLoading(true);
               void loadSkills();
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-cyan-500/40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#141B2D] px-3 py-2 text-xs text-slate-200 hover:border-violet-500/40"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 text-cyan-400 ${loading ? "animate-spin" : ""}`}
+              className={`h-3.5 w-3.5 text-violet-400 ${
+                loading ? "animate-spin motion-reduce:animate-none" : ""
+              }`}
             />
             Refresh
           </button>
@@ -327,10 +331,10 @@ export default function SkillsPage() {
       )}
 
       {nextSkill && (
-        <div className="rounded-2xl border border-cyan-500/35 bg-gradient-to-r from-[#0A0A2A] via-[#121D36] to-[#0F1420] p-5">
+        <div className="rounded-2xl border border-violet-500/35 bg-gradient-to-r from-[#0A0A2A] via-[#171636] to-[#0F1420] p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <span className="font-mono text-[11px] uppercase tracking-wider text-cyan-400">
+              <span className="font-mono text-[11px] uppercase tracking-wider text-violet-300">
                 Top Recommendation • Score {nextSkill.score.toFixed(1)}
               </span>
               <h2 className="mt-1 text-lg font-semibold text-white">
@@ -341,7 +345,7 @@ export default function SkillsPage() {
               </p>
             </div>
             <div className="flex items-center gap-2 font-mono text-xs">
-              <span className="rounded-lg border border-teal-500/40 bg-teal-500/15 px-3 py-1.5 text-teal-300">
+              <span className="rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-violet-200">
                 Remote Demand: {nextSkill.remote_job_demand_count}
               </span>
             </div>
@@ -353,7 +357,7 @@ export default function SkillsPage() {
         <section className="rounded-2xl border border-slate-800 bg-[#0A0A2A]/70 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-              <Target className="h-4 w-4 text-cyan-400" />
+              <Target className="h-4 w-4 text-violet-400" />
               Skill-Leverage & Opportunity Cost
             </h2>
             <span className="text-[11px] text-slate-400">
@@ -372,7 +376,7 @@ export default function SkillsPage() {
                     <h3 className="text-sm font-semibold text-white">
                       {item.skill_name}
                     </h3>
-                    <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                    <span className="rounded-md border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-200">
                       ROI {item.leverage_score.toFixed(1)}
                     </span>
                   </div>
@@ -565,7 +569,7 @@ export default function SkillsPage() {
 
                   <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#0A0A2A]">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-teal-400 transition-all"
+                      className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all motion-reduce:transition-none"
                       style={{ width: `${node.proficiency_level}%` }}
                     />
                   </div>

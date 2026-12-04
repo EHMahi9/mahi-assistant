@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "rm -rf build/test && ./node_modules/.bin/tsc --module commonjs --moduleResolution node --target ES2022 --esModuleInterop --strict --skipLibCheck --outDir build/test src/lib/domainHelpers.ts tests/domainHelpers.test.ts && node --test build/test/tests/domainHelpers.test.js && rm -rf build/test"
   },
   "dependencies": {
     "lucide-react": "^1.86.0",
